@@ -348,7 +348,38 @@ class MBRPE_Admin {
         // v2.2.0 — Memcached object cache.
         $sanitized = array_merge( $sanitized, $this->sanitize_memcached_options( $options ) );
 
+        // v2.3.0 — cache preloading.
+        $sanitized = array_merge( $sanitized, $this->sanitize_preload_options( $options ) );
+
         return $sanitized;
+    }
+
+    /**
+     * Sanitize the cache preloading fields on the Cache tab (v2.3.0).
+     *
+     * @since 2.3.0
+     * @param array $options Submitted cache section.
+     * @return array
+     */
+    private function sanitize_preload_options( $options ) {
+        $existing = get_option( 'mbrpe_options', array() );
+        $previous = ( is_array( $existing ) && isset( $existing['cache'] ) && is_array( $existing['cache'] ) ) ? $existing['cache'] : array();
+
+        $pause = isset( $options['preload_pause'] ) ? (int) $options['preload_pause'] : MBRPE_Page_Cache_Preload::DEFAULT_PAUSE;
+        $max   = isset( $options['preload_max'] ) ? (int) $options['preload_max'] : MBRPE_Page_Cache_Preload::DEFAULT_MAX;
+
+        $sitemap = MBRPE_Page_Cache_Preload::sanitize_sitemap( isset( $options['preload_sitemap'] ) ? $options['preload_sitemap'] : '' );
+        if ( is_wp_error( $sitemap ) ) {
+            add_settings_error( 'mbrpe_options', 'mbrpe_preload_sitemap', $sitemap->get_error_message(), 'error' );
+            $sitemap = isset( $previous['preload_sitemap'] ) ? (string) $previous['preload_sitemap'] : '';
+        }
+
+        return array(
+            'preload_enabled' => ! empty( $options['preload_enabled'] ),
+            'preload_sitemap' => $sitemap,
+            'preload_pause'   => in_array( $pause, MBRPE_Page_Cache_Preload::PAUSES, true ) ? $pause : MBRPE_Page_Cache_Preload::DEFAULT_PAUSE,
+            'preload_max'     => max( 1, min( MBRPE_Page_Cache_Preload::LIMIT_MAX, $max ) ),
+        );
     }
 
     /**
@@ -615,7 +646,7 @@ class MBRPE_Admin {
         // <style> element, so they are validated one by one rather than
         // cleaned as text: anything that is not plainly a selector is dropped.
         if ( isset( $options['cv_selectors'] ) ) {
-            $sanitized['cv_selectors'] = implode( "\n", MBRPE_Render_Optimizations::parse_selectors( (string) $options['cv_selectors'] ) );
+            $sanitized['cv_selectors'] = MBRPE_Render_Optimizations::sanitize_rules( (string) $options['cv_selectors'] );
         }
         if ( isset( $options['cv_skip'] ) ) {
             $sanitized['cv_skip'] = max( 0, min( 20, absint( $options['cv_skip'] ) ) );
@@ -1520,8 +1551,11 @@ class MBRPE_Admin {
             $metrics = $known; // Never store an empty set — treat as "all".
         }
 
+        $mode = isset( $options['sample_mode'] ) && 'fixed' === $options['sample_mode'] ? 'fixed' : 'auto';
+
         return array(
             'enabled'            => ! empty( $options['enabled'] ) ? 1 : 0,
+            'sample_mode'        => $mode,
             'sample_rate'        => $sample,
             'exclude_logged_in'  => ! empty( $options['exclude_logged_in'] ) ? 1 : 0,
             'raw_retention_days' => $raw_days,

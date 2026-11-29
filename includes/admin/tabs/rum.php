@@ -16,6 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 $rum      = isset( $options['rum'] ) && is_array( $options['rum'] ) ? $options['rum'] : array();
 $enabled  = ! empty( $rum['enabled'] );
 $sample   = isset( $rum['sample_rate'] ) ? (int) $rum['sample_rate'] : 100;
+$mode     = MBRPE_RUM::sample_mode();
 $excl_in  = isset( $rum['exclude_logged_in'] ) ? (bool) $rum['exclude_logged_in'] : true;
 $raw_days = isset( $rum['raw_retention_days'] ) ? (int) $rum['raw_retention_days'] : 3;
 $agg_days = isset( $rum['agg_retention_days'] ) ? (int) $rum['agg_retention_days'] : 60;
@@ -63,7 +64,7 @@ $rate = function ( $metric, $value ) use ( $thresholds ) {
 $device_label = array( 0 => __( 'Desktop', 'mbr-performance' ), 1 => __( 'Tablet', 'mbr-performance' ), 2 => __( 'Mobile', 'mbr-performance' ) );
 
 // Roll any raw samples that have arrived since the last aggregation so the
-// panel reflects traffic from moments ago rather than waiting for the nightly
+// panel reflects traffic from moments ago rather than waiting for the hourly
 // cron. Throttled internally to one automatic run per minute.
 if ( $enabled ) {
     MBRPE_RUM::maybe_aggregate();
@@ -100,7 +101,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                         <input type="checkbox" name="mbrpe_options[rum][enabled]" value="1" <?php checked( $enabled ); ?>>
                         <?php esc_html_e( 'Collect Core Web Vitals from real visitors', 'mbr-performance' ); ?>
                     </label>
-                    <p class="description"><?php esc_html_e( 'Off by default. Loads a small (~12 KB) script for visitors; it is kept out of combine/defer/delay so it measures accurately.', 'mbr-performance' ); ?></p>
+                    <p class="description"><?php esc_html_e( 'Off by default. Loads a small (~12 KB) script for visitors, which sends one short report per page view as the visitor leaves. It is kept out of combine/defer/delay so it measures accurately.', 'mbr-performance' ); ?></p>
                 </td>
             </tr>
             <tr>
@@ -117,8 +118,21 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
             <tr>
                 <th scope="row"><?php esc_html_e( 'Sample rate', 'mbr-performance' ); ?></th>
                 <td>
-                    <input type="number" name="mbrpe_options[rum][sample_rate]" value="<?php echo esc_attr( $sample ); ?>" min="1" max="100" step="1" class="small-text"> %
-                    <p class="description"><?php esc_html_e( 'Percentage of page views that report metrics. Lower this on high-traffic sites; the p75 stays stable well below 100%.', 'mbr-performance' ); ?></p>
+                    <fieldset>
+                        <label style="display:block;margin-bottom:6px;">
+                            <input type="radio" name="mbrpe_options[rum][sample_mode]" value="auto" <?php checked( 'auto', $mode ); ?>>
+                            <?php esc_html_e( 'Automatic (recommended)', 'mbr-performance' ); ?>
+                        </label>
+                        <label style="display:block;">
+                            <input type="radio" name="mbrpe_options[rum][sample_mode]" value="fixed" <?php checked( 'fixed', $mode ); ?>>
+                            <?php esc_html_e( 'Fixed:', 'mbr-performance' ); ?>
+                            <input type="number" name="mbrpe_options[rum][sample_rate]" value="<?php echo esc_attr( $sample ); ?>" min="1" max="100" step="1" class="small-text"> %
+                        </label>
+                    </fieldset>
+                    <p class="description"><?php esc_html_e( 'Automatic measures about 5,000 page views a day — every page view on a quieter site, a fraction on a busy one — and adjusts hourly as your traffic changes. The p75 stays steady well below 100%, and the database stays small.', 'mbr-performance' ); ?></p>
+                    <?php if ( $enabled ) : ?>
+                        <p class="description"><strong><?php echo esc_html( MBRPE_RUM::sampling_text() ); ?></strong></p>
+                    <?php endif; ?>
                 </td>
             </tr>
             <tr>
@@ -142,7 +156,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                         <input type="number" name="mbrpe_options[rum][agg_retention_days]" value="<?php echo esc_attr( $agg_days ); ?>" min="7" max="365" step="1" class="small-text">
                         <?php esc_html_e( 'days', 'mbr-performance' ); ?>
                     </label>
-                    <p class="description"><?php esc_html_e( 'A nightly job rolls raw samples into daily per-template and per-URL aggregates, then deletes raw beyond the raw window. Aggregates are trimmed beyond the aggregate window.', 'mbr-performance' ); ?></p>
+                    <p class="description"><?php esc_html_e( 'An hourly job rolls new raw samples into daily per-template and per-URL aggregates, then deletes raw beyond the raw window. Aggregates are trimmed beyond the aggregate window.', 'mbr-performance' ); ?></p>
                 </td>
             </tr>
         </table>
@@ -323,7 +337,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
             <?php esc_html_e( 'Clear RUM data', 'mbr-performance' ); ?>
         </a>
         <p class="description" style="margin-top:8px;">
-            <?php esc_html_e( 'Raw samples are rolled into daily per-template and per-URL aggregates by a nightly job. This tab also aggregates on demand when you open it, so you should not normally need the button — it is here for when you want the numbers refreshed straight away.', 'mbr-performance' ); ?>
+            <?php esc_html_e( 'Raw samples are rolled into daily per-template and per-URL aggregates by an hourly job. This tab also aggregates on demand when you open it, so you should not normally need the button — it is here for when you want the numbers refreshed straight away.', 'mbr-performance' ); ?>
         </p>
     </div>
 

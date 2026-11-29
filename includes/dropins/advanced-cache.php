@@ -36,7 +36,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Drop-in contract version. Compared against MBRPE_Page_Cache_Dropin::DROPIN_VERSION.
 if ( ! defined( 'MBRPE_DROPIN_VERSION' ) ) {
-	define( 'MBRPE_DROPIN_VERSION', '2.0.1' );
+	define( 'MBRPE_DROPIN_VERSION', '2.3.0' );
 }
 
 // Cache-key algorithm version. Must match MBRPE_Page_Cache::KEY_ALGO.
@@ -159,23 +159,186 @@ function mbrpe_advanced_cache_boot() {
 	}
 
 	$mtime = @filemtime( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a racing purge is expected, not exceptional.
-	if ( ! $mtime ) {
-		return;
-	}
 
 	// TTL. A TTL of 0 means "never expire on read" — entries then live until
 	// something purges them, which is the right default for a content site
 	// where every meaningful change fires a purge anyway.
 	$ttl = isset( $config['ttl'] ) ? (int) $config['ttl'] : 0;
-	if ( $ttl > 0 && ( $mtime + $ttl ) < time() ) {
-		return;
-	}
 
 	// ---------------------------------------------------------------------
 	// 5. Serve.
 	// ---------------------------------------------------------------------
 
-	mbrpe_cache_serve( $file, $mtime, $config );
+	if ( $mtime && ( $ttl <= 0 || ( $mtime + $ttl ) >= time() ) ) {
+		mbrpe_cache_serve( $file, $mtime, $config );
+	}
+
+	// ---------------------------------------------------------------------
+	// 6. Miss. Let one request rebuild the page while the rest wait for it.
+	// ---------------------------------------------------------------------
+
+	// HEAD requests never produce a storable page, so they neither lead nor
+	// wait.
+	if ( 'GET' === $method ) {
+		mbrpe_cache_lock_or_wait( $file, $mtime ? $mtime : 0, $ttl, $config );
+	}
+}
+
+/**
+ * Stampede protection.
+ *
+ * Without it, a popular page that has just been cleared is rebuilt by every
+ * visitor who asks for it before the first rebuild finishes: twenty visitors
+ * in the same second means twenty full WordPress renders of the same page,
+ * all competing for the same CPU and database, each slower than one would be.
+ *
+ * Instead, the first request to miss takes a lock (a file created with fopen
+ * 'x', which is atomic) and renders normally. Anyone arriving while it holds
+ * the lock waits, checking every tenth of a second, and is served the cached
+ * copy the moment it lands — or, when the old copy only aged out under the
+ * Cache Lifetime setting, is served that copy straight away.
+ *
+ * Old copies are never served after a purge: purged entries are deleted, so
+ * there is nothing stale to serve. That is deliberate — a page purged because
+ * the theme, a plugin or the CSS changed may point at files that no longer
+ * exist.
+ *
+ * The plugin releases the lock as soon as the page is stored. When the
+ * builder finds the page cannot be stored at all (a 404, a redirect, a page
+ * that sets a cookie), it leaves a short-lived "skip" marker instead, so later
+ * requests for that URL stop waiting for a copy that will never appear.
+ *
+ * Every failure falls back to rendering normally: an unwritable lock folder,
+ * a builder that died (its lock goes stale after 30 seconds), or a builder
+ * still going when the wait limit runs out.
+ *
+ * @since 2.3.0
+ * @param string $file        Cache entry for this request.
+ * @param int    $stale_mtime mtime of a copy that has passed its lifetime, or 0.
+ * @param int    $ttl         Cache lifetime in seconds, 0 for none.
+ * @param array  $config      Drop-in config.
+ * @return void Returns to let WordPress render; exits when it serves.
+ */
+function mbrpe_cache_lock_or_wait( $file, $stale_mtime, $ttl, $config ) {
+	$wait = isset( $config['lock_wait'] ) ? (float) $config['lock_wait'] : 15.0;
+	if ( $wait <= 0 ) {
+		return;
+	}
+
+	$dir = rtrim( (string) $config['cache_dir'], '/' ) . '/locks';
+	if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755 ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+		return;
+	}
+
+	$lock     = $dir . '/' . md5( $file ) . '.lock';
+	$start    = microtime( true );
+	$deadline = $start + $wait;
+	$vanished = 0;
+
+	while ( microtime( true ) < $deadline ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged
+		$handle = @fopen( $lock, 'x' );
+		if ( $handle ) {
+			fwrite( $handle, 'build' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			$GLOBALS['mbrpe_cache_lock'] = array(
+				'lock' => $lock,
+				'file' => $file,
+				'done' => false,
+			);
+			register_shutdown_function( 'mbrpe_cache_lock_shutdown' );
+			return;
+		}
+
+		clearstatcache( true, $lock );
+		$lock_mtime = @filemtime( $lock ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! $lock_mtime ) {
+			// Released between our fopen() and stat() — try again. If it
+			// keeps "vanishing", the folder is not writable: stop trying.
+			if ( ++$vanished > 3 ) {
+				return;
+			}
+			continue;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		$state = (string) @file_get_contents( $lock, false, null, 0, 8 );
+		$age   = time() - $lock_mtime;
+
+		if ( 0 === strpos( $state, 'skip' ) ) {
+			if ( $age < 60 ) {
+				return; // Known not to be storable: render without waiting.
+			}
+			@unlink( $lock ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+			continue;
+		}
+
+		if ( $age > 30 ) {
+			// The builder died without cleaning up. Take over.
+			@unlink( $lock ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+			continue;
+		}
+
+		// Someone else is rebuilding this page.
+		if ( $stale_mtime && is_readable( $file ) ) {
+			mbrpe_cache_serve( $file, $stale_mtime, $config, 'STALE' );
+		}
+
+		usleep( 100000 );
+
+		clearstatcache( true, $file );
+		$mtime = @filemtime( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( $mtime && ( $ttl <= 0 || ( $mtime + $ttl ) >= time() ) ) {
+			mbrpe_cache_serve( $file, $mtime, $config, 'HIT', microtime( true ) - $start );
+		}
+	}
+}
+
+/**
+ * Shutdown, part one: queue the real release behind WordPress's own shutdown.
+ *
+ * The page is written to the cache inside WordPress's shutdown hook, which
+ * wp-settings.php registers after this drop-in has run. Shutdown functions run
+ * in the order they were registered, so registering again from here puts the
+ * release after the write.
+ *
+ * @since 2.3.0
+ * @return void
+ */
+function mbrpe_cache_lock_shutdown() {
+	register_shutdown_function( 'mbrpe_cache_lock_release' );
+}
+
+/**
+ * Shutdown, part two: release a lock the plugin did not release itself.
+ *
+ * The plugin normally releases the lock the moment the page is stored, or
+ * marks it "skip" the moment it knows the page cannot be. This covers every
+ * other ending — a fatal error, an exit before the plugin's buffer opened, the
+ * plugin not running at all.
+ *
+ * @since 2.3.0
+ * @return void
+ */
+function mbrpe_cache_lock_release() {
+	if ( empty( $GLOBALS['mbrpe_cache_lock']['lock'] ) || ! empty( $GLOBALS['mbrpe_cache_lock']['done'] ) ) {
+		return;
+	}
+	$GLOBALS['mbrpe_cache_lock']['done'] = true;
+
+	$lock = $GLOBALS['mbrpe_cache_lock']['lock'];
+	$file = $GLOBALS['mbrpe_cache_lock']['file'];
+
+	clearstatcache();
+	if ( ! file_exists( $lock ) ) {
+		return;
+	}
+
+	if ( file_exists( $file ) ) {
+		@unlink( $lock ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+	} else {
+		@file_put_contents( $lock, 'skip' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+	}
 }
 
 /**
@@ -558,12 +721,15 @@ function mbrpe_cache_is_mobile( $config ) {
  * Handles conditional requests, gzip negotiation and HEAD. Anything unexpected
  * falls through to a normal render rather than risking a corrupt response.
  *
+ * @since 2.3.0 $label and $waited, for copies served by stampede protection.
  * @param string $file   Absolute path to the cached HTML.
  * @param int    $mtime  File mtime.
  * @param array  $config Drop-in config.
+ * @param string $label  X-MBR-Cache value: HIT, or STALE for an aged-out copy.
+ * @param float  $waited Seconds spent waiting for another request to build it.
  * @return void
  */
-function mbrpe_cache_serve( $file, $mtime, $config ) {
+function mbrpe_cache_serve( $file, $mtime, $config, $label = 'HIT', $waited = 0.0 ) {
 	$debug = ! empty( $config['debug_header'] );
 
 	// Conditional GET. Cheapest possible hit: 304 and no body at all.
@@ -583,8 +749,11 @@ function mbrpe_cache_serve( $file, $mtime, $config ) {
 	header( 'Last-Modified: ' . gmdate( 'D, d M Y H:i:s', $mtime ) . ' GMT' );
 	header( 'Vary: Accept-Encoding' );
 	if ( $debug ) {
-		header( 'X-MBR-Cache: HIT' );
+		header( 'X-MBR-Cache: ' . $label );
 		header( 'X-MBR-Cache-Age: ' . max( 0, time() - $mtime ) );
+		if ( $waited > 0 ) {
+			header( 'X-MBR-Cache-Waited: ' . (int) round( $waited * 1000 ) . 'ms' );
+		}
 	}
 
 	// Serve the pre-compressed sibling when the client accepts it. This saves

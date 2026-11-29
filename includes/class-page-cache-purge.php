@@ -420,6 +420,15 @@ class MBRPE_Page_Cache_Purge {
 			$removed += self::purge_pagination( $dir );
 		}
 
+		/**
+		 * Fires after a single URL has been purged.
+		 *
+		 * @since 2.3.0
+		 * @param string $url     Absolute URL.
+		 * @param int    $removed Entries removed, pagination included.
+		 */
+		do_action( 'mbrpe_cache_purged_url', $url, $removed );
+
 		return $removed;
 	}
 

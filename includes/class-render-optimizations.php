@@ -6,9 +6,18 @@
  * dozens nobody has scrolled to yet. content-visibility: auto lets it skip that
  * work for anything off-screen, and do it just in time as the visitor scrolls —
  * a real gain for rendering time and for INP on long posts and page-builder
- * stacks. contain-intrinsic-size gives each skipped section a placeholder
- * height, and its `auto` keyword makes the browser remember the real height
- * once a section has been rendered, so the scrollbar settles.
+ * stacks. contain-intrinsic-block-size gives each skipped section a
+ * placeholder height, and its `auto` keyword makes the browser remember the
+ * real height once a section has been rendered, so the scrollbar settles.
+ *
+ * Since 2.3.1 each line of the selector list can carry its own placeholder
+ * height (".fl-row | 450"), so a 150px call-to-action strip and a 1,200px
+ * gallery need not share one estimate; lines without one use the Estimated
+ * Section Height. Only the block size is set — the shorthand used before also
+ * gave each section a placeholder width — and the rules sit inside
+ * @supports, so a browser that cannot hold a placeholder height (one without
+ * contain-intrinsic-block-size) never gets content-visibility at all, rather
+ * than sections that collapse to nothing off-screen.
  *
  * Applied only to an allowlist of section selectors — guessing at section
  * boundaries in arbitrary markup would be fragile — and never to the first few
@@ -101,6 +110,60 @@ class MBRPE_Render_Optimizations {
 				'.wp-block-post-content > .wp-block-group',
 			)
 		);
+	}
+
+	/**
+	 * Split a textarea into rules: each selector, with the placeholder height
+	 * from the end of its line ("selector | 450" or "selector | 450px"), or
+	 * null to use the default.
+	 *
+	 * The height is only taken from a trailing "| digits", so selectors that
+	 * legitimately contain a bar — [lang|="en"] — are left as they are.
+	 *
+	 * @since 2.3.1
+	 * @param string $raw
+	 * @return array<int,array{selector:string,height:int|null}>
+	 */
+	public static function parse_rules( $raw ) {
+		$rules = array();
+		$seen  = array();
+		foreach ( preg_split( '/\R/', (string) $raw ) as $line ) {
+			$height = null;
+			if ( preg_match( '/^(.*?)\s*\|\s*(\d{1,5})\s*(?:px)?\s*$/i', $line, $m ) ) {
+				$line   = $m[1];
+				$height = max( 50, min( 5000, (int) $m[2] ) );
+			}
+			foreach ( self::parse_selectors( $line ) as $selector ) {
+				if ( isset( $seen[ $selector ] ) ) {
+					continue;
+				}
+				$seen[ $selector ] = true;
+				$rules[]           = array(
+					'selector' => $selector,
+					'height'   => $height,
+				);
+				if ( count( $rules ) >= self::MAX_SELECTORS ) {
+					return $rules;
+				}
+			}
+		}
+		return $rules;
+	}
+
+	/**
+	 * The selector list as it is saved: one selector per line, each with its
+	 * height if it had one.
+	 *
+	 * @since 2.3.1
+	 * @param string $raw
+	 * @return string
+	 */
+	public static function sanitize_rules( $raw ) {
+		$lines = array();
+		foreach ( self::parse_rules( $raw ) as $rule ) {
+			$lines[] = $rule['selector'] . ( null === $rule['height'] ? '' : ' | ' . $rule['height'] );
+		}
+		return implode( "\n", $lines );
 	}
 
 	/**
@@ -208,33 +271,40 @@ class MBRPE_Render_Optimizations {
 	/**
 	 * Build the stylesheet.
 	 *
-	 * @param string[] $selectors
-	 * @param int      $skip   Matches to leave alone in each container.
-	 * @param int      $height Placeholder height in px.
+	 * @since 2.3.1 Takes rules from parse_rules() (plain selector strings are
+	 *              still accepted); sets contain-intrinsic-block-size inside
+	 *              @supports instead of the contain-intrinsic-size shorthand.
+	 * @param array $rules  From parse_rules(), or selector strings.
+	 * @param int   $skip   Matches to leave alone in each container.
+	 * @param int   $height Default placeholder height in px.
 	 * @return string
 	 */
-	public static function build_css( $selectors, $skip, $height ) {
+	public static function build_css( $rules, $skip, $height ) {
 		$skip   = max( 0, min( 20, (int) $skip ) );
 		$height = max( 50, min( 5000, (int) $height ) );
-		$decl   = '{content-visibility:auto;contain-intrinsic-size:auto ' . $height . 'px}';
 
-		$rules = array();
-		foreach ( (array) $selectors as $selector ) {
+		$out = array();
+		foreach ( (array) $rules as $rule ) {
+			$selector = is_array( $rule ) ? (string) $rule['selector'] : (string) $rule;
+			$own      = is_array( $rule ) && null !== $rule['height'] ? max( 50, min( 5000, (int) $rule['height'] ) ) : $height;
+			$decl     = '{content-visibility:auto;contain-intrinsic-block-size:auto ' . $own . 'px}';
+
 			if ( $skip > 0 ) {
 				$compound = self::last_compound( $selector );
 				if ( '' === $compound ) {
 					continue;
 				}
-				$rules[] = $selector . ':nth-child(n+' . ( $skip + 1 ) . ' of ' . $compound . ')' . $decl;
+				$out[] = $selector . ':nth-child(n+' . ( $skip + 1 ) . ' of ' . $compound . ')' . $decl;
 			} else {
-				$rules[] = $selector . $decl;
+				$out[] = $selector . $decl;
 			}
 		}
-		if ( empty( $rules ) ) {
+		if ( empty( $out ) ) {
 			return '';
 		}
 		// Screen only: print layout must not depend on what was scrolled to.
-		return "/* MBR Performance: content-visibility */\n@media screen{" . implode( '', $rules ) . '}';
+		// @supports: no placeholder height, no content-visibility.
+		return "/* MBR Performance: content-visibility */\n@media screen{@supports (contain-intrinsic-block-size:auto 1px){" . implode( '', $out ) . '}}';
 	}
 
 	/**
@@ -249,7 +319,7 @@ class MBRPE_Render_Optimizations {
 
 		$raw = isset( $this->options['cv_selectors'] ) ? $this->options['cv_selectors'] : self::default_selectors();
 		$css = self::build_css(
-			self::parse_selectors( $raw ),
+			self::parse_rules( $raw ),
 			isset( $this->options['cv_skip'] ) ? (int) $this->options['cv_skip'] : self::DEFAULT_SKIP,
 			isset( $this->options['cv_height'] ) ? (int) $this->options['cv_height'] : self::DEFAULT_HEIGHT
 		);

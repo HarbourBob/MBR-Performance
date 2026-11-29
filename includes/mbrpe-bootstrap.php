@@ -245,6 +245,7 @@ class MBRPE {
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-dropin.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-rules.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-purge.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-preload.php';
 
         // ====================================================================
         // v2.1.0 additions
@@ -341,6 +342,11 @@ class MBRPE {
         // Font fallback metrics: measure any newly self-hosted family once the
         // setting is on, and drop rewritten stylesheets that are now stale.
         add_action( 'update_option_mbrpe_options', array( 'MBRPE_Font_Fallback', 'on_options_updated' ), 22 );
+
+        // Cache preloading: stop a pass in progress if caching or preloading
+        // has just been switched off. Switching on needs nothing — the save
+        // clears the cache, and that starts a pass.
+        add_action( 'update_option_mbrpe_options', array( 'MBRPE_Page_Cache_Preload', 'on_options_updated' ), 23 );
         if ( is_admin() ) {
             MBRPE_Page_Cache_Dropin::register_admin_actions();
         }
@@ -708,6 +714,28 @@ class MBRPE {
             }
         }
 
+        // 2.3.0: seed the cache preloading keys. Preloading stays off until
+        // it is switched on. The advanced-cache.php refresh below picks up
+        // the drop-in's new stampede protection.
+        if ( version_compare( $stored, '2.3.0', '<' ) ) {
+            $opts = get_option( 'mbrpe_options', array() );
+            if ( is_array( $opts ) && isset( $opts['cache'] ) && is_array( $opts['cache'] ) ) {
+                $defaults = $this->default_options();
+                foreach ( array( 'preload_enabled', 'preload_sitemap', 'preload_pause', 'preload_max' ) as $key ) {
+                    if ( ! isset( $opts['cache'][ $key ] ) ) {
+                        $opts['cache'][ $key ] = $defaults['cache'][ $key ];
+                    }
+                }
+                update_option( 'mbrpe_options', $opts );
+            }
+        }
+
+        // Any release: an advanced-cache.php from an older copy of this plugin
+        // is refreshed, so the reader on disk always matches the writer.
+        if ( class_exists( 'MBRPE_Page_Cache_Dropin' ) && 'ours-stale' === MBRPE_Page_Cache_Dropin::dropin_state() && MBRPE_Page_Cache::is_enabled() ) {
+            MBRPE_Page_Cache_Dropin::install();
+        }
+
         // Any release: an object-cache.php from an older copy of this plugin is
         // refreshed from the bundled template. It keeps its key space, so a
         // warm cache survives the update.
@@ -768,6 +796,7 @@ class MBRPE {
         // gates its own front-end buffering internally.
         MBRPE_Page_Cache::instance();
         MBRPE_Page_Cache_Purge::instance();
+        MBRPE_Page_Cache_Preload::instance();
 
         // Front-end optimisations are skipped inside page builder editors
         // and previews so they can't interfere with the editing experience.
@@ -945,9 +974,15 @@ class MBRPE {
                 'memcached_enabled'   => false,
                 'memcached_host'      => MBRPE_Object_Cache::DEFAULT_HOST,
                 'memcached_port'      => MBRPE_Object_Cache::DEFAULT_PORT,
+                // Cache preloading. Off by default.
+                'preload_enabled'     => false,
+                'preload_sitemap'     => '',
+                'preload_pause'       => MBRPE_Page_Cache_Preload::DEFAULT_PAUSE,
+                'preload_max'         => MBRPE_Page_Cache_Preload::DEFAULT_MAX,
             ),
             'rum'            => array(
                 'enabled'            => false,
+                'sample_mode'        => 'auto',
                 'sample_rate'        => 100,
                 'exclude_logged_in'  => true,
                 'raw_retention_days' => 3,
@@ -1076,6 +1111,9 @@ class MBRPE {
         // failure mode this module has. Remove the drop-in, the rewrite rules
         // and every cached file.
         wp_clear_scheduled_hook( 'mbrpe_cache_expire' );
+        if ( class_exists( 'MBRPE_Page_Cache_Preload' ) ) {
+            MBRPE_Page_Cache_Preload::deactivate();
+        }
         if ( class_exists( 'MBRPE_Page_Cache_Purge' ) ) {
             MBRPE_Page_Cache_Purge::purge_all( 'deactivation' );
         }

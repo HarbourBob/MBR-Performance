@@ -12,7 +12,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 $cache  = isset( $options['cache'] ) ? $options['cache'] : array();
 $health = MBRPE_Page_Cache_Dropin::health();
-$stats  = MBRPE_Page_Cache::stats();
 $last   = get_option( 'mbrpe_cache_last_purge', array() );
 
 $rules_installed = MBRPE_Page_Cache_Rules::are_installed();
@@ -72,16 +71,7 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 			</tr>
 			<tr>
 				<td><strong><?php esc_html_e( 'Cached pages', 'mbr-performance' ); ?></strong></td>
-				<td>
-					<?php
-					printf(
-						/* translators: 1: page count, 2: human-readable size */
-						esc_html__( '%1$s pages, %2$s on disk', 'mbr-performance' ),
-						esc_html( number_format_i18n( $stats['files'] ) ),
-						esc_html( size_format( $stats['bytes'], 1 ) )
-					);
-					?>
-				</td>
+				<td id="mbrpe-cache-stats"><?php echo esc_html( MBRPE_Page_Cache::stats_text() ); ?></td>
 			</tr>
 			<tr>
 				<td><strong><?php esc_html_e( 'Last purged', 'mbr-performance' ); ?></strong></td>
@@ -273,6 +263,231 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 			</tr>
 		</table>
 	</div>
+
+	<!-- ================= PRELOADING (2.3.0) ================= -->
+	<?php
+	$preload        = MBRPE_Page_Cache_Preload::settings();
+	$preload_status = MBRPE_Page_Cache_Preload::status();
+	?>
+	<div class="mbr-performance-section">
+		<h2><?php esc_html_e( 'Cache Preloading', 'mbr-performance' ); ?></h2>
+		<p class="description" style="max-width:820px;">
+			<?php esc_html_e( 'Without preloading, a page is rebuilt by the first visitor to ask for it after the cache is cleared — often a search engine, which then sees the slow version. Preloading rebuilds pages in the background instead: after caching is switched on, whenever the whole cache is cleared (saving settings, an update, the Purge button), about ten seconds after you edit a page, and when pages reach the end of their Cache Lifetime.', 'mbr-performance' ); ?>
+		</p>
+		<table class="form-table">
+			<tr>
+				<th scope="row">
+					<label for="cache_preload_enabled">
+						<?php esc_html_e( 'Preload the Cache', 'mbr-performance' ); ?>
+						<span class="mbr-tooltip" data-tip="<?php esc_attr_e( 'Requests your pages from your own server, one at a time, exactly as a visitor would, so each is cached before anyone asks for it.', 'mbr-performance' ); ?>">?</span>
+					</label>
+				</th>
+				<td>
+					<input type="checkbox" name="mbrpe_options[cache][preload_enabled]" id="cache_preload_enabled" value="1" <?php checked( $preload['enabled'] ); ?>>
+					<p class="description">
+						<?php esc_html_e( 'Pages that are already cached are skipped, so a pass over a full cache costs almost nothing. Saving this tab clears the cache, so switching this on starts a full pass about 20 seconds later.', 'mbr-performance' ); ?>
+					</p>
+				</td>
+			</tr>
+			<tr>
+				<th scope="row">
+					<label for="cache_preload_sitemap"><?php esc_html_e( 'Sitemap', 'mbr-performance' ); ?></label>
+				</th>
+				<td>
+					<input type="url" name="mbrpe_options[cache][preload_sitemap]" id="cache_preload_sitemap" class="regular-text code" value="<?php echo esc_attr( $preload['sitemap'] ); ?>" placeholder="<?php echo esc_attr( home_url( '/sitemap_index.xml' ) ); ?>" spellcheck="false">
+					<p class="description">
+						<?php esc_html_e( 'Leave blank to find it automatically: the sitemaps from Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework and WordPress itself are all recognised. With no sitemap, your published posts, pages and products are used, most recently changed first, followed by their category and archive pages. The home page always goes first.', 'mbr-performance' ); ?>
+					</p>
+				</td>
+			</tr>
+			<tr>
+				<th scope="row">
+					<label for="cache_preload_pause"><?php esc_html_e( 'Pause Between Pages', 'mbr-performance' ); ?></label>
+				</th>
+				<td>
+					<select name="mbrpe_options[cache][preload_pause]" id="cache_preload_pause">
+						<?php
+						$pause_choices = array(
+							0    => __( 'None — as fast as one page at a time allows', 'mbr-performance' ),
+							250  => __( '¼ second', 'mbr-performance' ),
+							500  => __( '½ second (recommended)', 'mbr-performance' ),
+							1000 => __( '1 second', 'mbr-performance' ),
+							2000 => __( '2 seconds — gentlest', 'mbr-performance' ),
+						);
+						foreach ( $pause_choices as $ms => $label ) {
+							printf( '<option value="%d" %s>%s</option>', (int) $ms, selected( $preload['pause'], $ms, false ), esc_html( $label ) );
+						}
+						?>
+					</select>
+					<p class="description">
+						<?php esc_html_e( 'Preloading only ever builds one page at a time, so it never takes more than one PHP worker away from your visitors. The pause leaves that worker free between pages too. Use a longer pause on small shared hosting plans.', 'mbr-performance' ); ?>
+					</p>
+				</td>
+			</tr>
+			<tr>
+				<th scope="row">
+					<label for="cache_preload_max"><?php esc_html_e( 'Maximum Pages', 'mbr-performance' ); ?></label>
+				</th>
+				<td>
+					<input type="number" name="mbrpe_options[cache][preload_max]" id="cache_preload_max" class="small-text" style="width:7em;" min="1" max="<?php echo (int) MBRPE_Page_Cache_Preload::LIMIT_MAX; ?>" step="1" value="<?php echo (int) $preload['max']; ?>">
+					<p class="description">
+						<?php esc_html_e( 'A limit for very large sites. Pages beyond it are still cached — just on their first visit, as before.', 'mbr-performance' ); ?>
+					</p>
+				</td>
+			</tr>
+		</table>
+
+		<table class="widefat striped" style="max-width:820px;margin-top:1em;" id="mbrpe-preload-status">
+			<tbody>
+			<tr>
+				<td style="width:230px;"><strong><?php esc_html_e( 'Preloading', 'mbr-performance' ); ?></strong></td>
+				<td>
+					<span id="mbrpe-preload-headline"><?php echo esc_html( $preload_status['headline'] ); ?></span>
+					<div id="mbrpe-preload-bar" style="margin-top:6px;height:6px;max-width:420px;background:#dcdcde;border-radius:3px;overflow:hidden;<?php echo null === $preload_status['percent'] ? 'display:none;' : ''; ?>">
+						<div id="mbrpe-preload-bar-fill" style="height:100%;background:#2271b1;width:<?php echo (int) $preload_status['percent']; ?>%;"></div>
+					</div>
+					<p class="description" id="mbrpe-preload-detail" style="margin:6px 0 0;"><?php echo esc_html( $preload_status['detail'] ); ?></p>
+					<p class="description" id="mbrpe-preload-notes" style="margin:4px 0 0;"><?php echo esc_html( implode( ' ', $preload_status['notes'] ) ); ?></p>
+				</td>
+			</tr>
+			<tr id="mbrpe-preload-errors-row" <?php echo empty( $preload_status['errors'] ) ? 'style="display:none;"' : ''; ?>>
+				<td><strong><?php esc_html_e( 'Recent problems', 'mbr-performance' ); ?></strong></td>
+				<td><ul id="mbrpe-preload-errors" style="margin:0;">
+					<?php foreach ( $preload_status['errors'] as $preload_error ) : ?>
+						<li><code style="font-size:11px;"><?php echo esc_html( $preload_error['url'] ); ?></code> — <?php echo esc_html( $preload_error['message'] ); ?></li>
+					<?php endforeach; ?>
+				</ul></td>
+			</tr>
+			</tbody>
+		</table>
+
+		<p style="margin-top:1em;">
+			<button type="button" class="button button-secondary" id="mbrpe-preload-start" <?php disabled( ! $preload_status['active'] ); ?>><?php esc_html_e( 'Preload Now', 'mbr-performance' ); ?></button>
+			<button type="button" class="button button-secondary" id="mbrpe-preload-stop" <?php disabled( ! $preload_status['busy'] ); ?>><?php esc_html_e( 'Stop', 'mbr-performance' ); ?></button>
+			<button type="button" class="button button-secondary" id="mbrpe-preload-test" <?php disabled( ! MBRPE_Page_Cache::is_enabled() ); ?>><?php esc_html_e( 'Test Preloading', 'mbr-performance' ); ?></button>
+			<span id="mbrpe-preload-result" style="margin-left:10px;"></span>
+		</p>
+		<div id="mbrpe-preload-tests" style="display:none;max-width:820px;margin:0 0 1em;">
+			<table class="widefat striped">
+				<thead><tr><th style="width:40px;"></th><th><?php esc_html_e( 'Your home page, requested…', 'mbr-performance' ); ?></th><th><?php esc_html_e( 'Result', 'mbr-performance' ); ?></th></tr></thead>
+				<tbody id="mbrpe-preload-tests-body"></tbody>
+			</table>
+			<p class="description" id="mbrpe-preload-tests-summary" style="margin-top:6px;"></p>
+		</div>
+		<p class="description" style="max-width:820px;">
+			<?php esc_html_e( 'Preload Now fills in any pages that are not cached yet; it never clears anything. While several visitors ask for a page that is being rebuilt, only one of them builds it — the others wait a moment and are given the finished copy.', 'mbr-performance' ); ?>
+		</p>
+	</div>
+
+	<script>
+	( function () {
+		var start  = document.getElementById( 'mbrpe-preload-start' );
+		var stop   = document.getElementById( 'mbrpe-preload-stop' );
+		var result = document.getElementById( 'mbrpe-preload-result' );
+		var nonce  = <?php echo wp_json_encode( wp_create_nonce( 'mbrpe_nonce' ) ); ?>;
+		var timer  = null;
+		if ( ! start ) { return; }
+
+		function render( s ) {
+			document.getElementById( 'mbrpe-preload-headline' ).textContent = s.headline || '';
+			document.getElementById( 'mbrpe-preload-detail' ).textContent   = s.detail || '';
+			document.getElementById( 'mbrpe-preload-notes' ).textContent    = ( s.notes || [] ).join( ' ' );
+			var stats = document.getElementById( 'mbrpe-cache-stats' );
+			if ( stats && s.cache_stats ) { stats.textContent = s.cache_stats; }
+
+			var bar = document.getElementById( 'mbrpe-preload-bar' );
+			bar.style.display = ( null === s.percent || undefined === s.percent ) ? 'none' : '';
+			document.getElementById( 'mbrpe-preload-bar-fill' ).style.width = ( s.percent || 0 ) + '%';
+
+			var list = document.getElementById( 'mbrpe-preload-errors' );
+			list.textContent = '';
+			( s.errors || [] ).forEach( function ( e ) {
+				var li = document.createElement( 'li' ), code = document.createElement( 'code' );
+				code.style.fontSize = '11px';
+				code.textContent = e.url;
+				li.appendChild( code );
+				li.appendChild( document.createTextNode( ' — ' + e.message ) );
+				list.appendChild( li );
+			} );
+			document.getElementById( 'mbrpe-preload-errors-row' ).style.display = ( s.errors && s.errors.length ) ? '' : 'none';
+
+			start.disabled = ! s.active;
+			stop.disabled  = ! s.busy;
+
+			clearTimeout( timer );
+			if ( s.busy ) {
+				timer = setTimeout( function () { send( 'status' ); }, 3000 );
+			}
+		}
+
+		function send( op ) {
+			var data = new FormData();
+			data.append( 'action', 'mbrpe_preload_control' );
+			data.append( 'op', op );
+			data.append( 'nonce', nonce );
+			return fetch( ajaxurl, { method: 'POST', credentials: 'same-origin', body: data } )
+				.then( function ( r ) { return r.json(); } )
+				.then( function ( json ) {
+					if ( json && json.success ) {
+						result.textContent = '';
+						render( json.data );
+						if ( json.data.tests ) { renderTests( json.data.tests ); }
+					} else {
+						result.textContent = ( json && json.data && json.data.message ) ? json.data.message : '';
+						result.style.color = '#d63638';
+					}
+				} )
+				.catch( function () {
+					result.textContent = <?php echo wp_json_encode( __( 'Could not reach the server. Check you are still logged in.', 'mbr-performance' ) ); ?>;
+					result.style.color = '#d63638';
+				} );
+		}
+
+		start.addEventListener( 'click', function () { start.disabled = true; send( 'start' ); } );
+
+		var test = document.getElementById( 'mbrpe-preload-test' );
+		if ( test ) {
+			test.addEventListener( 'click', function () {
+				test.disabled = true;
+				result.style.color = '';
+				result.textContent = <?php echo wp_json_encode( __( 'Testing — this can take up to a minute…', 'mbr-performance' ) ); ?>;
+				send( 'test' ).then( function () { test.disabled = false; } );
+			} );
+		}
+
+		function renderTests( rows ) {
+			var box = document.getElementById( 'mbrpe-preload-tests' ), body = document.getElementById( 'mbrpe-preload-tests-body' );
+			body.textContent = '';
+			var first = null;
+			rows.forEach( function ( r ) {
+				var tr = document.createElement( 'tr' );
+				[ r.ok ? '\u2713' : '\u2717', r.label, r.detail ].forEach( function ( text, i ) {
+					var td = document.createElement( 'td' );
+					td.textContent = text;
+					if ( 0 === i ) { td.style.color = r.ok ? '#1a7f37' : '#d63638'; td.style.fontWeight = '600'; }
+					tr.appendChild( td );
+				} );
+				body.appendChild( tr );
+				if ( r.ok && null === first ) { first = r; }
+			} );
+			document.getElementById( 'mbrpe-preload-tests-summary' ).textContent = first
+				? <?php echo wp_json_encode( __( 'Preloading will request pages %s from now on. Press Preload Now to run it.', 'mbr-performance' ) ); ?>.replace( '%s', first.label )
+				: <?php echo wp_json_encode( __( 'Every kind of request was refused, so this server will not let WordPress load its own pages. Your host can lift that, usually by allowing the server\'s own IP address through its bot protection or firewall; the messages above are what to send them. Page caching still works without preloading.', 'mbr-performance' ) ); ?>;
+			box.style.display = '';
+		}
+
+		// Purging the whole cache queues a pass; show it.
+		var purge = document.getElementById( 'mbrpe-purge-cache' );
+		if ( purge ) {
+			purge.addEventListener( 'click', function () { setTimeout( function () { send( 'status' ); }, 2000 ); } );
+		}
+		stop.addEventListener( 'click', function () { stop.disabled = true; send( 'stop' ); } );
+
+		<?php if ( $preload_status['busy'] ) : ?>
+		timer = setTimeout( function () { send( 'status' ); }, 3000 );
+		<?php endif; ?>
+	} )();
+	</script>
 
 	<!-- ================= STATIC SERVING ================= -->
 	<div class="mbr-performance-section">

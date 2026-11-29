@@ -147,6 +147,15 @@ function mbrpe_site_overrides_allowed() {
 function mbrpe_remote_get_self( $url, $args = array() ) {
     $args['sslverify'] = true;
 
+    // HTTP/1.1 rather than WordPress's default 1.0, so the response is framed
+    // by its length or chunking instead of by the connection closing. Some
+    // hosts' front ends close TLS without a close_notify alert, which current
+    // cURL/OpenSSL reports as "cURL error 56 … unexpected eof while reading"
+    // whenever the end of the body depends on the close. (since 2.3.0)
+    if ( ! isset( $args['httpversion'] ) ) {
+        $args['httpversion'] = '1.1';
+    }
+
     $response = wp_remote_get( $url, $args );
     if ( ! is_wp_error( $response ) ) {
         return $response;

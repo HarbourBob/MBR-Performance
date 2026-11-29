@@ -374,7 +374,7 @@ $css_options = isset( $options['css'] ) ? $options['css'] : array();
                     <ul class="description" style="list-style:disc;margin-left:1.5em;max-width:780px;">
                         <li><?php esc_html_e( 'Anything that deliberately spills out of its section — overlapping images, negative-margin layouts, a dropdown that hangs below its row, a box-shadow — is clipped at the section\'s edge. Leave those sections out of the list, or raise the number left alone.', 'mbr-performance' ); ?></li>
                         <li><?php esc_html_e( 'Fixed-position elements inside an affected section — some popups, back-to-top buttons, and sticky effects that work by switching to position: fixed, as Elementor\'s does — are positioned relative to that section rather than the window.', 'mbr-performance' ); ?></li>
-                        <li><?php esc_html_e( 'Until a section has been rendered once its height is an estimate, so the scrollbar can shift a little and an in-page #link jumping far down the page can land slightly off target.', 'mbr-performance' ); ?></li>
+                        <li><?php esc_html_e( 'Until a section has been rendered once its height is an estimate, so the scrollbar can shift a little and an in-page #link jumping far down the page can land slightly off target. Per-section heights (below) keep this small.', 'mbr-performance' ); ?></li>
                     </ul>
                 </td>
             </tr>
@@ -389,6 +389,15 @@ $css_options = isset( $options['css'] ) ? $options['css'] : array();
                     <textarea name="mbrpe_options[css][cv_selectors]" id="cv_selectors" rows="7" class="large-text code" spellcheck="false"><?php echo esc_textarea( $cv_selectors ); ?></textarea>
                     <p class="description">
                         <?php esc_html_e( 'The defaults cover the top-level sections of Elementor (classic sections and containers), Divi, Beaver Builder, Bricks, Oxygen and Kadence, and full-width groups in block content. Use top-level sections only: applying this to small elements such as paragraphs costs more than it saves. Anything that is not a plain selector is removed on save.', 'mbr-performance' ); ?>
+                    </p>
+                    <p class="description">
+                        <?php
+                        printf(
+                            /* translators: %s: example line */
+                            esc_html__( 'To give a kind of section its own estimated height, add it after a bar: %s. Lines without one use the Estimated Section Height below.', 'mbr-performance' ),
+                            '<code>.fl-row | 450</code>'
+                        );
+                        ?>
                     </p>
                 </td>
             </tr>
@@ -407,7 +416,7 @@ $css_options = isset( $options['css'] ) ? $options['css'] : array();
                 </th>
                 <td>
                     <input type="number" name="mbrpe_options[css][cv_height]" id="cv_height" class="small-text" min="50" max="5000" step="10" value="<?php echo esc_attr( $cv_height ); ?>"> px
-                    <p class="description"><?php esc_html_e( 'Placeholder height for a section that has not been rendered yet. Once it has, the browser remembers its real height. Closer to your typical section height means a steadier scrollbar.', 'mbr-performance' ); ?></p>
+                    <p class="description"><?php esc_html_e( 'Placeholder height for a section that has not been rendered yet, unless its line above gives its own. Once a section has been rendered, the browser remembers its real height. The closer the estimates are to your real section heights, the steadier the scrollbar.', 'mbr-performance' ); ?></p>
                 </td>
             </tr>
         </table>

@@ -143,6 +143,7 @@ class MBRPE_Page_Cache {
 		// but .htaccess-served hits never reach PHP, so expiry has to be enforced
 		// by deletion as well as by inspection.
 		add_action( 'mbrpe_cache_expire', array( __CLASS__, 'purge_expired' ) );
+		add_action( 'mbrpe_cache_expire', array( __CLASS__, 'sweep_locks' ) );
 	}
 
 	// =====================================================================
@@ -550,11 +551,20 @@ class MBRPE_Page_Cache {
 	 */
 	public function start_buffer() {
 		if ( ! $this->is_cacheable_request() ) {
+			// Anyone the drop-in has waiting on this request can stop now.
+			self::release_lock( false );
 			return;
 		}
 
 		if ( $this->debug_header() ) {
 			header( 'X-MBR-Cache: MISS' );
+		}
+
+		// WordPress already knows this is a 404, and a 404 is only stored when
+		// Cache 404 Pages is on. Let anyone waiting render their own now
+		// rather than after this one finishes.
+		if ( is_404() && empty( $this->options['cache_404'] ) ) {
+			self::release_lock( false );
 		}
 
 		$this->buffering = true;
@@ -567,17 +577,38 @@ class MBRPE_Page_Cache {
 	 * ALWAYS returns $buffer unchanged. Caching is a side effect; if anything at
 	 * all goes wrong here the visitor must still get their page.
 	 *
+	 * @since 2.3.0 Releases the drop-in's stampede lock on the final call.
 	 * @param string $buffer Finished page HTML.
+	 * @param int    $phase  PHP_OUTPUT_HANDLER_* flags.
 	 * @return string
 	 */
-	public function buffer_callback( $buffer ) {
+	public function buffer_callback( $buffer, $phase = PHP_OUTPUT_HANDLER_FINAL ) {
+		$stored = $this->store( $buffer );
+
+		// A mid-page ob_flush() calls this early with part of the page; only
+		// the final call settles whether this request stored anything.
+		if ( $phase & PHP_OUTPUT_HANDLER_FINAL ) {
+			self::release_lock( $stored );
+		}
+
+		return $buffer;
+	}
+
+	/**
+	 * Write the finished page to the cache, if it may be stored.
+	 *
+	 * @since 2.3.0 Split out of buffer_callback().
+	 * @param string $buffer Finished page HTML.
+	 * @return bool Whether an entry was written.
+	 */
+	private function store( $buffer ) {
 		if ( ! $this->is_storable( $buffer ) ) {
-			return $buffer;
+			return false;
 		}
 
 		$file = self::current_file_path();
 		if ( '' === $file ) {
-			return $buffer;
+			return false;
 		}
 
 		/**
@@ -593,16 +624,51 @@ class MBRPE_Page_Cache {
 		 */
 		$html = (string) apply_filters( 'mbrpe_cache_pre_store', $buffer, $file );
 		if ( '' === trim( $html ) ) {
-			return $buffer;
+			return false;
 		}
 
 		if ( ! empty( $this->options['signature'] ) ) {
 			$html .= "\n<!-- Cached by MBR Performance on " . esc_html( gmdate( 'Y-m-d H:i:s' ) ) . " UTC -->";
 		}
 
-		self::write( $file, $html, ! empty( $this->options['gzip'] ) );
+		return self::write( $file, $html, ! empty( $this->options['gzip'] ) );
+	}
 
-		return $buffer;
+	/**
+	 * Release the drop-in's stampede lock for this request, if it holds one.
+	 *
+	 * While this request builds the page, the drop-in holds other visitors to
+	 * the same URL in a short wait (see mbrpe_cache_lock_or_wait()). Once the
+	 * page is stored the lock is removed and they are served the new copy.
+	 * When it cannot be stored, the lock becomes a "skip" marker instead, so
+	 * nobody waits for a copy that will never appear; the drop-in ignores the
+	 * marker after a minute.
+	 *
+	 * Safe to call at any time and more than once.
+	 *
+	 * @since 2.3.0
+	 * @param bool $stored Whether this request wrote the entry.
+	 * @return void
+	 */
+	public static function release_lock( $stored ) {
+		if ( empty( $GLOBALS['mbrpe_cache_lock']['lock'] ) || ! empty( $GLOBALS['mbrpe_cache_lock']['done'] ) ) {
+			return;
+		}
+		$GLOBALS['mbrpe_cache_lock']['done'] = true;
+
+		$lock = (string) $GLOBALS['mbrpe_cache_lock']['lock'];
+
+		// Only ever a file the drop-in created inside the cache root.
+		if ( 0 !== strpos( $lock, self::cache_dir() . '/locks/' ) ) {
+			return;
+		}
+
+		if ( $stored ) {
+			@unlink( $lock ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+		} else {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+			@file_put_contents( $lock, 'skip' );
+		}
 	}
 
 	/**
@@ -631,6 +697,10 @@ class MBRPE_Page_Cache {
 		if ( null !== self::$instance && self::$instance->buffering ) {
 			self::$instance->skip( self::$deferred );
 		}
+
+		// This render will not be stored, so visitors waiting for it in the
+		// drop-in can go ahead and render their own.
+		self::release_lock( false );
 	}
 
 	/**
@@ -1101,6 +1171,46 @@ class MBRPE_Page_Cache {
 			}
 		}
 
+		if ( $removed > 0 ) {
+			/**
+			 * Fires after the hourly sweep has deleted expired entries.
+			 *
+			 * @since 2.3.0
+			 * @param int $removed Entries removed.
+			 */
+			do_action( 'mbrpe_cache_expired', $removed );
+		}
+
+		return $removed;
+	}
+
+	/**
+	 * Delete stampede-protection lock files that are no longer in use.
+	 *
+	 * Locks normally vanish as soon as their page is stored. What is left are
+	 * "skip" markers for URLs that could not be cached (typically 404s probed
+	 * by bots) and the odd lock from a request that died. The drop-in ignores
+	 * both after a minute; this hourly sweep stops them piling up.
+	 *
+	 * @since 2.3.0
+	 * @return int Files removed.
+	 */
+	public static function sweep_locks() {
+		$dir = self::cache_dir() . '/locks';
+		if ( ! is_dir( $dir ) ) {
+			return 0;
+		}
+
+		$cutoff  = time() - 5 * MINUTE_IN_SECONDS;
+		$removed = 0;
+		$entries = glob( $dir . '/*.lock' );
+		foreach ( is_array( $entries ) ? $entries : array() as $entry ) {
+			$mtime = @filemtime( $entry ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( $mtime && $mtime < $cutoff && @unlink( $entry ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+				++$removed;
+			}
+		}
+
 		return $removed;
 	}
 
@@ -1108,6 +1218,15 @@ class MBRPE_Page_Cache {
 	 * Cache size and entry count, cached in a transient so the admin tab does
 	 * not walk the whole tree on every page load.
 	 *
+	 * How long the count is kept depends on how long it took. Before 2.3.0 it
+	 * was always five minutes, and because a purge is usually followed at once
+	 * by the Cache tab reloading, the tab counted an empty cache and then
+	 * showed "0 pages" for five minutes however quickly the cache refilled. A
+	 * count that takes under a quarter of a second — any ordinary site — is
+	 * now kept for ten seconds; only a large cache that is slow to walk keeps
+	 * the five-minute memo.
+	 *
+	 * @since 2.3.0 Adaptive lifetime.
 	 * @param bool $fresh Force a recount.
 	 * @return array{files:int,bytes:int,generated:int}
 	 */
@@ -1119,7 +1238,8 @@ class MBRPE_Page_Cache {
 			}
 		}
 
-		$stats = array(
+		$started = microtime( true );
+		$stats   = array(
 			'files'     => 0,
 			'bytes'     => 0,
 			'generated' => time(),
@@ -1127,7 +1247,7 @@ class MBRPE_Page_Cache {
 
 		$root = self::cache_dir();
 		if ( ! is_dir( $root ) ) {
-			set_transient( 'mbrpe_cache_stats', $stats, 5 * MINUTE_IN_SECONDS );
+			set_transient( 'mbrpe_cache_stats', $stats, 10 );
 			return $stats;
 		}
 
@@ -1149,9 +1269,26 @@ class MBRPE_Page_Cache {
 			$stats['files'] = 0;
 		}
 
-		set_transient( 'mbrpe_cache_stats', $stats, 5 * MINUTE_IN_SECONDS );
+		$took = microtime( true ) - $started;
+		set_transient( 'mbrpe_cache_stats', $stats, $took < 0.25 ? 10 : 5 * MINUTE_IN_SECONDS );
 
 		return $stats;
+	}
+
+	/**
+	 * The Cached pages line on the Cache tab.
+	 *
+	 * @since 2.3.0
+	 * @return string
+	 */
+	public static function stats_text() {
+		$stats = self::stats();
+		return sprintf(
+			/* translators: 1: page count, 2: human-readable size */
+			__( '%1$s pages, %2$s on disk', 'mbr-performance' ),
+			number_format_i18n( $stats['files'] ),
+			size_format( $stats['bytes'], 1 )
+		);
 	}
 
 	// =====================================================================

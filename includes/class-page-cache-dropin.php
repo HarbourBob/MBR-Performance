@@ -30,7 +30,7 @@ class MBRPE_Page_Cache_Dropin {
 	/**
 	 * Contract version. Must match MBRPE_DROPIN_VERSION in the drop-in template.
 	 */
-	const DROPIN_VERSION = '2.0.1';
+	const DROPIN_VERSION = '2.3.0';
 
 	/**
 	 * Absolute path to the installed drop-in.
@@ -430,6 +430,10 @@ class MBRPE_Page_Cache_Dropin {
 			'exclude_agents'      => self::exclude_agents( $opts ),
 			'ignored_qs'          => self::ignored_qs( $opts ),
 			'allowed_qs'          => self::lines_to_array( isset( $opts['allowed_qs'] ) ? $opts['allowed_qs'] : '' ),
+			// 2.3.0: the longest a visitor waits for another request that is
+			// already rebuilding the same page, in seconds. 0 switches the
+			// stampede protection off.
+			'lock_wait'           => 15,
 		);
 
 		/**
@@ -776,6 +780,29 @@ class MBRPE_Page_Cache_Dropin {
 	 */
 	public static function register_admin_actions() {
 		add_action( 'admin_post_mbrpe_cache_action', array( __CLASS__, 'handle_admin_action' ) );
+		add_action( 'admin_init', array( __CLASS__, 'maybe_refresh' ) );
+	}
+
+	/**
+	 * Refresh an advanced-cache.php left behind by an older copy of the plugin.
+	 *
+	 * The drop-in sits outside the plugin folder, so updating the plugin does
+	 * not update it. Older drop-ins read the same cache files and keep working;
+	 * they simply lack whatever the newer one adds (2.3.0: stampede
+	 * protection). Runs in wp-admin only, and only rewrites a drop-in that is
+	 * ours.
+	 *
+	 * @since 2.3.0
+	 * @return void
+	 */
+	public static function maybe_refresh() {
+		if ( wp_doing_ajax() || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		if ( 'ours-stale' !== self::dropin_state() || ! MBRPE_Page_Cache::is_enabled() ) {
+			return;
+		}
+		self::install();
 	}
 
 	/**
