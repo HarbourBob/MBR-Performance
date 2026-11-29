@@ -72,6 +72,16 @@ function mbrpe_uninstall_option_names() {
 		'mbrpe_object_cache_state',
 		'mbrpe_carried_settings_errors',
 		'mbrpe_font_metrics',
+		// 2.3.0.
+		'mbrpe_preload_state',
+		'mbrpe_preload_queue',
+		'mbrpe_preload_key',
+		'mbrpe_preload_style',
+		// 2.3.1.
+		'mbrpe_rum_agg_max_id',
+		'mbrpe_rum_last_agg',
+		'mbrpe_rum_auto_rate',
+		'mbrpe_rum_traffic_estimate',
 	);
 }
 
@@ -86,6 +96,7 @@ function mbrpe_uninstall_cron_hooks() {
 		'mbrpe_orphan_purge',
 		'mbrpe_rum_aggregate',
 		'mbrpe_third_party_refresh',
+		'mbrpe_preload_healthcheck',
 	);
 }
 
@@ -198,6 +209,7 @@ function mbrpe_uninstall_site() {
 	$tables = array(
 		$wpdb->prefix . 'mbrpe_rum_raw',
 		$wpdb->prefix . 'mbrpe_rum_agg',
+		$wpdb->prefix . 'mbrpe_rum_limits',
 		$wpdb->prefix . 'mbr_orphan_log',
 	);
 	foreach ( $tables as $table ) {

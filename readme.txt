@@ -3,17 +3,17 @@ Tags: performance, optimization, speed, cache, page cache, object cache, memcach
 Requires at least: 5.9
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 2.2.0
+Stable tag: 2.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Comprehensive WordPress performance plugin: full page caching and a Memcached object cache, plus granular controls for core features, JavaScript, CSS, fonts, lazy loading, preloading, database optimization, WebP image conversion, automatic image sizing, orphaned media cleanup, and WooCommerce optimisations.
+Comprehensive WordPress performance plugin: full page caching with cache preloading and a Memcached object cache, plus granular controls for core features, JavaScript, CSS, fonts, lazy loading, preloading, database optimization, WebP image conversion, automatic image sizing, orphaned media cleanup, and WooCommerce optimisations.
 
 == Description ==
 
 MBR Performance is a powerful, all-in-one performance optimization plugin that gives you complete control over your WordPress site's performance.
 
-As of 2.0.0 it includes a full page cache, so it no longer needs a separate caching plugin alongside it, and from 2.2.0 a persistent object cache backed by Memcached. If you already run one, MBR Performance detects it and leaves page caching switched off rather than fighting it — every other optimisation continues to work as before.
+As of 2.0.0 it includes a full page cache, so it no longer needs a separate caching plugin alongside it, from 2.2.0 a persistent object cache backed by Memcached, and from 2.3.0 cache preloading. If you already run one, MBR Performance detects it and leaves page caching switched off rather than fighting it — every other optimisation continues to work as before.
 
 A comprehensive User Guide (PDF) is bundled in the ZIP file.
 
@@ -28,6 +28,16 @@ A comprehensive User Guide (PDF) is bundled in the ZIP file.
 * X-MBR-Cache response headers reporting HIT, MISS or BYPASS with the specific reason, so you can see exactly why any page is or isn't cached
 * Optional separate mobile cache, 404 caching, feed caching and TTL expiry
 * Refuses to run alongside another page cache, rather than producing content neither plugin can explain
+* Stampede protection (new in 2.3.0): when several visitors ask for a page that has just been cleared, one rebuilds it and the rest wait briefly and are given the new copy
+
+**Cache Preloading (new in 2.3.0)**
+* Rebuilds cached pages in the background, so the first visitor after a clear — often a search engine — gets a cached page instead of building it
+* Runs after caching is switched on or the whole cache is cleared, a few seconds after a post is published or edited (just the pages that list it), when pages pass their Cache Lifetime, and on demand with Preload Now
+* Takes its page list from your sitemap — Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework and WordPress core are detected — or from published content when there is none; already-cached pages are skipped
+* Gentle on shared hosting: one page at a time, a configurable pause between pages, short background batches with a lock, and a Maximum Pages limit
+* Live progress, Stop and recent problems on the Cache tab; the Cached pages count climbs as it runs
+* Test Preloading shows which kinds of request your server accepts; where a host's bot protection refuses browser-like requests from the server itself (as SiteGround's does), preloading switches to WordPress's own user agent automatically
+* Off by default; each site on a multisite network preloads its own pages
 
 **Object Cache — Memcached (new in 2.2.0)**
 * Persistent object cache on the Cache tab: enter the IP address and port, press Test Connection, tick Enable Object Cache and save — the object-cache.php drop-in is installed for you and removed again when you switch it off or deactivate
@@ -62,7 +72,7 @@ A comprehensive User Guide (PDF) is bundled in the ZIP file.
 **CSS Optimization**
 * Used CSS (Mode A) — inline each page's critical CSS and asynchronously load the full stylesheets, eliminating render-blocking unused CSS while keeping the originals as a safety net
 * Used CSS Mode B — per-template analysis that removes the analysed stylesheets outright instead of deferring them, learned from several sampled URLs per template, with a selector safelist as the guard rail
-* Skip rendering off-screen sections (new in 2.2.0) — content-visibility: auto on a list of top-level section selectors, with defaults for Elementor, Divi, Beaver Builder, Bricks, Oxygen, Kadence and block groups, leaving the first sections in each container alone so the hero is never deferred
+* Skip rendering off-screen sections (new in 2.2.0) — content-visibility: auto on a list of top-level section selectors, with defaults for Elementor, Divi, Beaver Builder, Bricks, Oxygen, Kadence and block groups, leaving the first sections in each container alone so the hero is never deferred; each kind of section can have its own estimated height (from 2.3.1)
 * Async CSS loading
 * Minify and combine CSS files
 * Preload combined CSS for earlier fetch (skipped when Async CSS is on)
@@ -180,13 +190,14 @@ A comprehensive User Guide (PDF) is bundled in the ZIP file.
 * Defer, delay and combine remain hands-off by design: modules defer by specification, and combining them would break the import map that resolves their imports
 
 **Real User Monitoring (Core Web Vitals)**
-* Collects real-user LCP, CLS and INP from actual visitors and stores them in a local database table — field data to sit alongside the Doctor's synthetic scan
+* Collects real-user LCP, CLS and INP from actual visitors and stores them in the plugin's own database tables, never in wp_options — field data to sit alongside the Doctor's synthetic scan
+* One small report per page view, sent as the visitor leaves the page
 * The only way to see INP, which does not exist without a real interaction, so a lab tool cannot measure it
 * Attribution captured per metric — the element that was the LCP candidate, the handler behind a slow INP, the source of the largest layout shift
-* Nightly aggregation rolls raw samples into per-template and per-URL daily p75s, then purges the raw; aggregates are trimmed on a configurable window
+* An hourly roll-up, done in the database rather than in PHP's memory, turns new raw samples into per-template and per-URL daily p75s and purges raw rows past their retention; aggregates are trimmed on a configurable window
 * Per-template breakdown (mobile vs desktop) and a worst-offenders table pointing at the specific URLs and elements to fix
 * Privacy-first by construction: no cookies, no IP storage, no user-agent retention (reduced to device-class + browser-family at write time), and nothing ever leaves your server
-* Configurable sample rate for high-traffic sites, optional exclusion of logged-in sessions, and a one-click Clear RUM data control
+* Automatic sampling sized from your traffic (about 5,000 measured page views a day) or a fixed rate, a hard ceiling on stored rows, optional exclusion of logged-in sessions, and a one-click Clear RUM data control
 * Off by default; opt-in from the RUM tab
 
 **OPcache Status & Control (new in 2.1.0)**
@@ -243,6 +254,18 @@ If your host makes wp-config.php read-only — some managed hosts do — the Cac
 = Do I need the object cache as well as page caching? =
 
 They do different jobs. The page cache serves finished pages to anonymous visitors without WordPress running at all. The object cache (Cache tab, from 2.2.0) keeps WordPress's database results in Memcached between requests, so every request that does run WordPress — admin screens, logged-in members, the cart and checkout, AJAX and REST — gets cheaper. A brochure site gains most from the page cache; a shop or membership site benefits from both. You need a Memcached server (most hosts that offer one switch it on from the control panel) and the PHP "memcached" extension; the Cache tab tells you whether both are there.
+
+= What does cache preloading do, and will it slow my server down? =
+
+It rebuilds cached pages in the background so nobody has to wait for one — after caching is switched on, after the whole cache is cleared, a few seconds after you edit a post, and when pages pass their Cache Lifetime. It builds one page at a time with a pause between pages (half a second by default), so it never takes more than one PHP worker away from your visitors; on small shared hosting, choose a longer pause. Pages that are already cached are skipped, so a pass over a full cache costs almost nothing.
+
+= Preloading stopped with "this server could not load its own pages". What now? =
+
+Preloading works by your server requesting its own pages, and your host refused those requests. Press Test Preloading on the Cache tab: it requests your home page four different ways and switches preloading to one that works. On SiteGround, whose bot protection drops requests that claim to be a browser but come from the server itself, that is WordPress's own user agent. If all four fail, ask your host to let your server's own IP address through its firewall or bot protection, quoting the messages Test Preloading shows. Page caching works either way — pages are simply cached on their first visit.
+
+= Will Real User Monitoring fill up my database on a busy site? =
+
+No. Each page view sends one small report, stored in the plugin's own tables — never in wp_options, so your autoloaded options are untouched. With the sample rate on Automatic, the default, it measures about 5,000 page views a day however busy the site is: every page view on a quieter site, a fraction on a busy one, adjusted hourly. That keeps the raw table to a few megabytes, and it has a hard ceiling of 200,000 rows regardless. An hourly roll-up turns the raw samples into small daily summaries inside the database, then deletes raw rows past your retention window.
 
 = Why isn't a particular page being cached? =
 
@@ -326,6 +349,10 @@ The object cache connects to the Memcached server whose address you enter on the
 
 The Real User Monitoring feature contacts no third party. The Core Web Vitals library is bundled with the plugin and served from your own domain, and the metrics it collects are posted only to a first-party REST endpoint on your own site and stored in your own database. No visitor data — and no data of any kind — is sent off your server.
 
+= Cache preloading — your own site only =
+
+Cache preloading requests pages from your own site, at its own address, so the page cache can store them. It contacts no other server, and the sitemaps it reads are your own.
+
 == Credits ==
 
 The Used CSS feature bundles two open-source libraries, loaded only while generating used CSS. Each is MIT-licensed and GPL-compatible, and the full licence text for both is included in the plugin's includes/vendor directory.
@@ -336,6 +363,31 @@ The Used CSS feature bundles two open-source libraries, loaded only while genera
 
 
 == Changelog ==
+
+= 2.3.1 =
+Lighter Real User Monitoring on busy sites, and per-section placeholder heights for Skip Rendering Off-Screen Sections.
+
+* Improved: Real User Monitoring sends one report per page view, as the visitor leaves the page, carrying all three metrics, instead of a separate request for each metric — half to two-thirds fewer requests to the RUM endpoint.
+* Improved: RUM's rate limits and stored-row count no longer touch wp_options. Without a persistent object cache they were transients, written on every report; they now live in the object cache where there is one, and in a small table of the plugin's own where there is not.
+* Improved: the RUM roll-up runs hourly instead of nightly, picks up only the samples that arrived since the last run, and works out the p75s in the database rather than loading a day's samples into PHP. At the 200,000-row ceiling a roll-up used to need about 52 MB of PHP memory; it now needs about 0.1 MB, with identical results. New indexes keep each query to around a millisecond.
+* New: automatic RUM sampling, the new default. The plugin estimates your daily page views from what it has collected and measures about 5,000 a day — every page view on a quieter site, a fraction on a busy one — adjusting hourly. The RUM tab shows the current rate and the traffic estimate. Sites still on the old 100% default switch to Automatic; a rate you chose yourself is kept as a Fixed rate.
+* New: Skip Rendering Off-Screen Sections can give each kind of section its own estimated height — add it after a bar, as in .fl-row | 450 — so the scrollbar shifts less as sections render. Estimated Section Height is used for the rest.
+* Improved: the off-screen rules now use contain-intrinsic-block-size, which follows the writing direction, and are wrapped in an @supports check, so a browser that has content-visibility but not the placeholder height (Chrome and Edge 85–94) skips the rules altogether instead of collapsing off-screen sections to nothing.
+* Docs: the user guide is updated to 2.3.1 — RUM sampling and processing in section 14, per-section heights in section 6.
+* Updating clears the page cache once. The RUM tables are upgraded automatically on the next admin page load or scheduled run; collected data is kept.
+
+= 2.3.0 =
+Cache preloading, so the first visitor after a clear gets a cached page too, and stampede protection, so a page that has just been cleared is rebuilt once however many visitors ask for it. Preloading is off until you switch it on.
+
+* New: cache preloading (Cache tab). Cached pages are rebuilt in the background, so the first visitor after a clear — often a search engine — gets a cached page instead of building it. A full pass starts about 20 seconds after caching is switched on or the whole cache is cleared (saving settings, an update, the Purge button), so a burst of clears produces one pass. About 10 seconds after a post is published or edited, the post and the cached pages that list it are rebuilt. Pages past their Cache Lifetime are rebuilt after the hourly sweep. Preload Now fills in any missing pages and never clears anything. Off by default.
+* New: the page list comes from your sitemap — one you enter, or the Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework or WordPress sitemap, found automatically — or from published content when there is none, most recently changed first. The home page always goes first, pages already cached are skipped, and Maximum Pages (5,000 by default) protects very large sites.
+* New: preloading is gentle by design — one page at a time, a pause between pages (none to 2 seconds, ½ second by default), background batches of about 20 seconds that hand over to each other, and a lock so only one runs. A health check every two minutes restarts a stalled pass and does the work itself where background requests are blocked. Live progress, Stop and recent problems on the Cache tab; on multisite each site preloads its own pages.
+* New: Test Preloading requests your home page in four styles and shows which your server accepts. Preloading asks for pages as a browser by default, so the stored copy is exactly what visitors get; where a host's bot protection drops a browser-like request from the server itself — SiteGround's does, reporting cURL error 56 — it falls back to WordPress's own user agent automatically, remembers what works, and says so on the Cache tab.
+* New: stampede protection in the page-cache drop-in. When several visitors ask for a page that has just been cleared, the first rebuilds it and the rest wait briefly and are given the new copy — in testing, 30 simultaneous visitors caused one rebuild instead of eight. Pages that cannot be cached (404s, redirects, pages that set a cookie) are marked so nobody waits for them; a page that has only passed its Cache Lifetime is served to the others while it rebuilds (X-MBR-Cache: STALE); a visitor who waited is sent X-MBR-Cache-Waited. An advanced-cache.php from an earlier version is refreshed automatically.
+* Fix: the Cached pages count on the Cache tab stayed at zero for up to five minutes after the cache was cleared, however quickly it refilled. The count was remembered for five minutes, and the Cache tab usually reloads straight after a clear, so it counted an empty cache. It is now remembered for ten seconds unless counting is slow (a very large cache), refreshed when preloading finishes, and updated live while preloading runs.
+* Fix: the Performance Doctor, CSS scanner and Google Fonts detector now read the site's own pages over HTTP/1.1 rather than WordPress's default HTTP/1.0, so a host whose front end closes TLS connections without a close_notify alert no longer makes them fail with cURL error 56.
+* Docs: the user guide is updated to 2.3.0 — a new section 23 on cache preloading and stampede protection, and a new Troubleshooting entry.
+* Updating clears the page cache once.
 
 = 2.2.0 =
 A Memcached object cache, metric-matched font fallbacks, and an option to skip rendering off-screen sections. All three are off until you switch them on.
@@ -742,6 +794,12 @@ This release prepares the plugin for the WordPress.org plugin directory and incl
 * Database optimization
 
 == Upgrade Notice ==
+
+= 2.3.1 =
+Real User Monitoring is much lighter on busy sites: one report per page view, automatic sampling, an hourly roll-up done in the database, and nothing written to wp_options. Off-screen sections can have their own estimated heights. Updating clears the page cache once.
+
+= 2.3.0 =
+Adds cache preloading (off by default) and stampede protection, and fixes the Cached pages count sticking at zero after a clear. Updating clears the page cache once.
 
 = 2.2.0 =
 Adds a Memcached object cache, font fallback metrics and off-screen rendering, all off by default. Fixes Combine CSS losing stylesheets on block themes and Cache tab settings taking two saves. Updating clears the page cache once.
