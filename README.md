@@ -1,13 +1,13 @@
 # MBR Performance
 
-Granular, transparent WordPress performance optimisation — full page caching and a Memcached
-object cache, plus individual control over core features, scripts, styles, fonts, images, preloading,
-the database, WooCommerce and multisite.
+Granular, transparent WordPress performance optimisation — full page caching with cache
+preloading and a Memcached object cache, plus individual control over core features, scripts,
+styles, fonts, images, preloading, the database, WooCommerce and multisite.
 
 Free, GPL-licensed, self-hosted. No telemetry, no CDN dependency for the plugin's own assets, and
 no account to sign up for.
 
-**Current version:** 2.2.0
+**Current version:** 2.3.1
 **Requires:** WordPress 5.9+ · PHP 7.4+
 **Tested to:** WordPress 7.0
 **Licence:** GPLv2 or later
@@ -49,6 +49,26 @@ Each tier degrades to the next. No configuration produces an error page rather t
   posts, previews, search results, the WooCommerce cart/checkout/account pages, or anything marked
   with `DONOTCACHEPAGE`.
 - **Refuses to run** alongside another page cache, naming the plugin responsible.
+- **Stampede protection** (new in 2.3.0). When several visitors ask for a page that has just been
+  cleared, the first rebuilds it and the rest wait briefly and are served the new copy — in testing,
+  30 simultaneous visitors caused one rebuild instead of eight.
+
+### Cache preloading (new in 2.3.0)
+
+Without preloading, a cleared page is rebuilt by whoever asks for it first — very often a search
+engine, which then measures the slow version. Preloading rebuilds pages in the background instead.
+
+- **Runs when it matters.** A full pass about 20 seconds after caching is switched on or the whole
+  cache is cleared; the edited post and the pages that list it about 10 seconds after a save; pages
+  past their Cache Lifetime; and on demand with **Preload Now**, which only fills gaps.
+- **Uses your sitemap.** Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework and
+  WordPress core sitemaps are detected; without one, published content is used. Already-cached pages
+  are skipped.
+- **Gentle on shared hosting.** One page at a time, a configurable pause, short background batches
+  with a lock, and a two-minute health check that restarts anything stalled.
+- **Copes with fussy hosts.** **Test Preloading** shows which kinds of request your server accepts.
+  Where bot protection drops browser-like requests from the server itself (SiteGround's does),
+  preloading falls back to WordPress's own user agent automatically.
 
 ### Object cache — Memcached (new in 2.2.0)
 
@@ -77,13 +97,14 @@ can't serve — logged-in visitors, wp-admin, WooCommerce carts and checkout, se
   Script Modules and Interactivity API support (WP 6.5+)
 - **CSS** — Used CSS Mode A (per page, originals deferred) and Mode B (per template, analysed
   sheets removed), async loading, minify, combine, paste-in Critical CSS, `content-visibility: auto`
-  for off-screen sections (new in 2.2.0)
+  for off-screen sections (new in 2.2.0) with per-section estimated heights (new in 2.3.1)
 - **Fonts** — self-hosting with auto-download, metric-matched fallback faces that stop font-swap layout
   shift (new in 2.2.0), subsetting, preloading, `font-display` strategies
 - **Images** — WebP and AVIF conversion with bulk converter, automatic dimensions, lazy loading
 - **Preloading** — DNS prefetch, preconnect, speculative loading, hover prefetch
 - **Database** — revisions, transients, spam, orphaned metadata, table optimisation
-- **Diagnostics** — Performance Doctor, self-hosted Real User Monitoring (LCP/CLS/INP), conflict
+- **Diagnostics** — Performance Doctor, self-hosted Real User Monitoring (LCP/CLS/INP) with automatic
+  sampling and an hourly in-database roll-up that never touches `wp_options` (new in 2.3.1), conflict
   detection, orphaned media, OPcache status and flushing (new in 2.1.0)
 
 ---
@@ -99,7 +120,7 @@ Or clone into `wp-content/plugins/`:
 git clone https://github.com/HarbourBob/mbr-performance.git
 ```
 
-Settings live under **MBR Performance** in the admin toolbar. A 48-page user guide (PDF) is bundled
+Settings live under **MBR Performance** in the admin toolbar. A 51-page user guide (PDF) is bundled
 in the ZIP.
 
 ### Enabling page caching
@@ -151,6 +172,7 @@ includes/
   class-page-cache-dropin.php    drop-in installer, WP_CACHE, compiled config
   class-page-cache-purge.php     purge events and related-URL resolution
   class-page-cache-rules.php     .htaccess rules and Nginx snippet
+  class-page-cache-preload.php   cache preloading — page list, background worker, request styles
   class-opcache.php              OPcache status, flush and invalidation helpers
   class-object-cache.php         object-cache drop-in installer, status, test and flush
   class-font-metrics.php         TrueType/OpenType/WOFF metrics parser and fallback overrides
