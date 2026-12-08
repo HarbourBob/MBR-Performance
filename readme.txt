@@ -3,7 +3,7 @@ Tags: performance, optimization, speed, cache, page cache, object cache, memcach
 Requires at least: 5.9
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 2.3.1
+Stable tag: 2.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -13,7 +13,7 @@ Comprehensive WordPress performance plugin: full page caching with cache preload
 
 MBR Performance is a powerful, all-in-one performance optimization plugin that gives you complete control over your WordPress site's performance.
 
-As of 2.0.0 it includes a full page cache, so it no longer needs a separate caching plugin alongside it, from 2.2.0 a persistent object cache backed by Memcached, and from 2.3.0 cache preloading. If you already run one, MBR Performance detects it and leaves page caching switched off rather than fighting it — every other optimisation continues to work as before.
+As of 2.0.0 it includes a full page cache, so it no longer needs a separate caching plugin alongside it, from 2.2.0 a persistent object cache backed by Memcached, from 2.3.0 cache preloading, and from 2.3.2 caching for logged-in members. If you already run one, MBR Performance detects it and leaves page caching switched off rather than fighting it — every other optimisation continues to work as before.
 
 A comprehensive User Guide (PDF) is bundled in the ZIP file.
 
@@ -24,7 +24,7 @@ A comprehensive User Guide (PDF) is bundled in the ZIP file.
 * Pre-compressed gzip copies written alongside each page, so the server never compresses the same bytes twice
 * Marketing parameters stripped before lookup, so a link shared with ?utm_source= hits the same entry as the clean URL
 * Targeted purging — editing a post clears that post plus the archives, terms, author page, date archives and adjacent posts it appears on, not the whole cache
-* Never caches logged-in visitors, and never caches any page that sets a cookie
+* Never serves logged-in visitors the shared copy of a page (members can have copies of their own — see below), and never caches any page that sets a cookie
 * X-MBR-Cache response headers reporting HIT, MISS or BYPASS with the specific reason, so you can see exactly why any page is or isn't cached
 * Optional separate mobile cache, 404 caching, feed caching and TTL expiry
 * Refuses to run alongside another page cache, rather than producing content neither plugin can explain
@@ -38,6 +38,14 @@ A comprehensive User Guide (PDF) is bundled in the ZIP file.
 * Live progress, Stop and recent problems on the Cache tab; the Cached pages count climbs as it runs
 * Test Preloading shows which kinds of request your server accepts; where a host's bot protection refuses browser-like requests from the server itself (as SiteGround's does), preloading switches to WordPress's own user agent automatically
 * Off by default; each site on a multisite network preloads its own pages
+
+**Caching for Logged-in Members (new in 2.3.2)**
+* Cache Pages for Members gives each logged-in member their own cached copies of the pages they visit, so their second visit to a page is served from the cache — for membership, course and recipe sites where members log in to see their content
+* Copies are per login session, never shared with another member or with visitors who are not logged in, filed under a keyed hash of the member's login cookie and written only after WordPress has verified it
+* Administrators, editors, authors and contributors — anyone who can edit posts — are never cached
+* Copies last at most 10 hours, less than the life of a WordPress security token, so every form and button on them keeps working
+* All of a member's copies are cleared whenever they do something (submit a form, comment, save a favourite, check out), log in or out, or their profile, role or membership changes; editing a page clears every member's copy of it
+* Stored compressed, served with WordPress's no-store headers, swept hourly; off by default
 
 **Object Cache — Memcached (new in 2.2.0)**
 * Persistent object cache on the Cache tab: enter the IP address and port, press Test Connection, tick Enable Object Cache and save — the object-cache.php drop-in is installed for you and removed again when you switch it off or deactivate
@@ -255,6 +263,10 @@ If your host makes wp-config.php read-only — some managed hosts do — the Cac
 
 They do different jobs. The page cache serves finished pages to anonymous visitors without WordPress running at all. The object cache (Cache tab, from 2.2.0) keeps WordPress's database results in Memcached between requests, so every request that does run WordPress — admin screens, logged-in members, the cart and checkout, AJAX and REST — gets cheaper. A brochure site gains most from the page cache; a shop or membership site benefits from both. You need a Memcached server (most hosts that offer one switch it on from the control panel) and the PHP "memcached" extension; the Cache tab tells you whether both are there.
 
+= Does the page cache work for logged-in users and membership sites? =
+
+Yes, from 2.3.2, if you switch on Cache Pages for Members (Cache tab, Logged-in Members). Each member then gets their own cached copy of every page they visit — one per login session, never anyone else's and never the copy logged-out visitors see — and the second time they open a page it is served from the cache. Anyone who can edit posts is never cached. A member's copies last at most 10 hours, so the security tokens in forms and buttons keep working, and all of them are cleared whenever the member does something on the site, logs in or out, or their profile, role or membership changes. It is not suited to pages that change for a member without them doing anything — live notifications, messages from other members — so exclude those under Never Cache.
+
 = What does cache preloading do, and will it slow my server down? =
 
 It rebuilds cached pages in the background so nobody has to wait for one — after caching is switched on, after the whole cache is cleared, a few seconds after you edit a post, and when pages pass their Cache Lifetime. It builds one page at a time with a pause between pages (half a second by default), so it never takes more than one PHP worker away from your visitors; on small shared hosting, choose a longer pause. Pages that are already cached are skipped, so a pass over a full cache costs almost nothing.
@@ -269,9 +281,9 @@ No. Each page view sends one small report, stored in the plugin's own tables —
 
 = Why isn't a particular page being cached? =
 
-Switch on "Send Debug Headers" on the Cache tab and load the page. Every response then carries X-MBR-Cache with one of HIT, MISS or BYPASS, and a bypass also carries X-MBR-Cache-Reason naming the specific rule — logged-in, excluded-cookie, excluded-uri, password-protected, DONOTCACHEPAGE, search, preview and so on.
+Switch on "Send Debug Headers" on the Cache tab and load the page. Every response then carries X-MBR-Cache with one of HIT, MISS or BYPASS, and a bypass also carries X-MBR-Cache-Reason naming the specific rule — logged-in, logged-in-staff, member-cookie, excluded-cookie, excluded-uri, password-protected, DONOTCACHEPAGE, search, preview and so on. With Cache Pages for Members on, a member's pages show HIT-MEMBER or MISS-MEMBER instead, and X-MBR-Cache-Note says what last cleared that member's copies.
 
-The common ones are expected: logged-in visitors are never served from cache, nor is any page that sets a cookie, nor the WooCommerce cart, checkout and account pages.
+The common ones are expected: logged-in visitors are never served the shared copy of a page (and anyone who can edit posts is never cached at all), nor is any page that sets a cookie, nor the WooCommerce cart, checkout and account pages.
 
 = What is Used CSS (Mode A), and when should I use it? =
 
@@ -363,6 +375,19 @@ The Used CSS feature bundles two open-source libraries, loaded only while genera
 
 
 == Changelog ==
+
+= 2.3.2 =
+Optional page caching for logged-in members, like WP Rocket's User Cache.
+
+* New: Cache Pages for Members (Cache tab, Logged-in Members). Logged-in members who cannot edit posts get their own cached copies of the pages they visit, so a member's second visit to a page is served from the cache. Copies are kept per login session and are never shared with another member or with visitors who are not logged in. Off by default.
+* Safety: a member's copies are filed under a keyed hash of their whole login cookie, which carries WordPress's own signature and session token, and are written only after WordPress has verified that cookie — a forged cookie, or one from another session, finds nothing. Administrators, editors, authors and contributors are never cached. Copies are served with WordPress's no-store headers, and are stored as compressed .php files that return nothing if requested directly.
+* Copies last at most 10 hours — less than the life of a WordPress nonce, so every form and button on them keeps working — or less with a shorter Cache Lifetime or nonce_life.
+* All of a member's copies are cleared when they log in or out, when they submit anything (a form, a comment, a favourite, a checkout, an AJAX or REST call — the Heartbeat, WooCommerce's cart fragments and the RUM beacon excepted), and when their profile, role, user meta or Paid Memberships Pro level changes. Logging out or revoking a session also stops a copied cookie finding anything. Editing a page clears every member's copy of it along with the shared one.
+* Debug headers: HIT-MEMBER and MISS-MEMBER, an X-MBR-Cache-Note naming what last cleared a member's copies, and the bypass reasons logged-in-staff and member-cookie.
+* Cached pages on the Cache tab counts member copies separately; the hourly sweep deletes expired ones. Copies are stored gzip-compressed, at about a fifth of a page's size.
+* Developers: the filters mbrpe_cache_member_eligible, mbrpe_cache_member_ttl, mbrpe_cache_member_background_requests and mbrpe_cache_member_ignored_meta, and do_action( 'mbrpe_purge_member_cache', $user_id ) to clear a member's copies.
+* Docs: the user guide is updated to 2.3.2, with a new section 24, Caching for Logged-in Members.
+* Updating refreshes the advanced-cache.php drop-in and clears the page cache once. Nothing else changes until you switch the new setting on.
 
 = 2.3.1 =
 Lighter Real User Monitoring on busy sites, and per-section placeholder heights for Skip Rendering Off-Screen Sections.
@@ -794,6 +819,9 @@ This release prepares the plugin for the WordPress.org plugin directory and incl
 * Database optimization
 
 == Upgrade Notice ==
+
+= 2.3.2 =
+Adds optional page caching for logged-in members: each member gets their own cached copies, never shared with anyone else. Off by default. Updating clears the page cache once and refreshes advanced-cache.php.
 
 = 2.3.1 =
 Real User Monitoring is much lighter on busy sites: one report per page view, automatic sampling, an hourly roll-up done in the database, and nothing written to wp_options. Off-screen sections can have their own estimated heights. Updating clears the page cache once.
