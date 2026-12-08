@@ -130,7 +130,7 @@ can't serve — logged-in visitors, wp-admin, WooCommerce carts and checkout, se
 
 ## Installation
 
-Download the latest ZIP from [littlewebshack.com](https://littlewebshack.com/mbr-performance/),
+Download the latest ZIP from [mbr-performance.co.uk](https://mbr-performance.co.uk/),
 then in WordPress: **Plugins → Add New → Upload Plugin**.
 
 Or clone into `wp-content/plugins/`:
