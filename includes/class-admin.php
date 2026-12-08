@@ -320,6 +320,7 @@ class MBRPE_Admin {
             'debug_header',
             'signature',
             'cache_query_strings',
+            'members',
         );
         foreach ( $boolean_fields as $field ) {
             $sanitized[ $field ] = ! empty( $options[ $field ] );

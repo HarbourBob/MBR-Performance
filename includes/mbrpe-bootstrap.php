@@ -965,6 +965,8 @@ class MBRPE {
                 'debug_header'        => true,
                 'signature'           => false,
                 'cache_query_strings' => false,
+                // Per-member copies for logged-in members (2.3.2). Off by default.
+                'members'             => false,
                 'exclude_uris'        => '',
                 'exclude_cookies'     => '',
                 'exclude_agents'      => '',

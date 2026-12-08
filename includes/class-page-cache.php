@@ -27,6 +27,16 @@
  * priority PHP_INT_MIN on template_redirect, and hence the cacheability decision
  * being deferred to buffer-close time rather than made at open time.
  *
+ * MEMBER COPIES (2.3.2).
+ *
+ * With the member cache switched on, logged-in members who cannot edit posts
+ * get pages cached for them alone. Each copy sits next to the shared copy of
+ * the same URL as index~{session}.php — so purging a URL clears every
+ * member's copy with it — keyed by a hash of the member's login cookie, which
+ * only the exact cookie WordPress issued can reproduce. Copies last for less
+ * than the life of a nonce, are retired together whenever something about the
+ * member changes (see purge_member()), and carry WordPress's no-store headers.
+ *
  * @package MBRPE
  * @since   2.0.0
  */
@@ -65,6 +75,76 @@ class MBRPE_Page_Cache {
 	 * @since 2.0.2
 	 */
 	const GUARD_VERSION = 2;
+
+	/**
+	 * Member-copy key algorithm version.
+	 *
+	 * MUST match MBRPE_CACHE_MEMBER_ALGO in includes/dropins/advanced-cache.php.
+	 *
+	 * @since 2.3.2
+	 */
+	const MEMBER_ALGO = 1;
+
+	/**
+	 * First bytes of every member copy. MUST match MBRPE_CACHE_MEMBER_HEADER.
+	 *
+	 * @since 2.3.2
+	 */
+	const MEMBER_HEADER = '<?php exit; __halt_compiler();';
+
+	/**
+	 * Longest a member copy is kept, in seconds.
+	 *
+	 * A WordPress nonce stays valid for at least half its lifetime — twelve
+	 * hours by default — so a copy younger than that never carries a nonce
+	 * that has stopped working. Ten hours leaves a margin; member_ttl()
+	 * shortens it further for sites that shorten nonce_life.
+	 *
+	 * @since 2.3.2
+	 */
+	const MEMBER_MAX_TTL = 36000;
+
+	/**
+	 * Member keys for the current request, false when it is not a member
+	 * request, null until worked out.
+	 *
+	 * @since 2.3.2
+	 * @var array|false|null
+	 */
+	private static $member = null;
+
+	/**
+	 * User the memoised member keys belong to.
+	 *
+	 * @since 2.3.2
+	 * @var int
+	 */
+	private static $member_user = 0;
+
+	/**
+	 * Why the current logged-in request is not a member request.
+	 *
+	 * @since 2.3.2
+	 * @var string
+	 */
+	private static $member_reason = 'logged-in';
+
+	/**
+	 * Member resets queued during this request, user ID => reason. Written
+	 * at shutdown; see purge_member().
+	 *
+	 * @since 2.3.2
+	 * @var array
+	 */
+	private static $members_reset = array();
+
+	/**
+	 * Whether the queued member resets have been written.
+	 *
+	 * @since 2.3.2
+	 * @var bool
+	 */
+	private static $members_flushed = false;
 
 	/**
 	 * Single instance.
@@ -504,7 +584,17 @@ class MBRPE_Page_Cache {
 		}
 
 		$file = self::current_file_path();
-		if ( '' === $file || ! is_readable( $file ) ) {
+		if ( '' === $file ) {
+			return;
+		}
+
+		$member = is_user_logged_in() ? self::member() : false;
+		if ( $member ) {
+			$this->serve_member_fallback( self::member_file( $file, $member ), $member );
+			return;
+		}
+
+		if ( ! is_readable( $file ) ) {
 			return;
 		}
 
@@ -534,6 +624,391 @@ class MBRPE_Page_Cache {
 		exit;
 	}
 
+	/**
+	 * Fallback serving of a member copy, for installs without the drop-in.
+	 *
+	 * Same rules as mbrpe_cache_member_serve() in the drop-in.
+	 *
+	 * @since 2.3.2
+	 * @param string $copy   Member copy path.
+	 * @param array  $member Member keys.
+	 * @return void
+	 */
+	private function serve_member_fallback( $copy, $member ) {
+		$body = self::read_member_copy( $copy, $member );
+		if ( null === $body ) {
+			return;
+		}
+
+		while ( ob_get_level() > 0 ) {
+			ob_end_clean();
+		}
+		$this->buffering = false;
+
+		header( 'Content-Type: text/html; charset=UTF-8' );
+		nocache_headers();
+		if ( $this->debug_header() ) {
+			header( 'X-MBR-Cache: HIT-MEMBER-PHP' );
+		}
+		echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a stored page.
+		exit;
+	}
+
+	/**
+	 * Read and decompress a member copy, if it is still good.
+	 *
+	 * @since 2.3.2
+	 * @param string $copy   Member copy path.
+	 * @param array  $member Member keys.
+	 * @return string|null HTML, or null when there is no usable copy.
+	 */
+	public static function read_member_copy( $copy, $member ) {
+		clearstatcache( true, $copy );
+		$mtime = @filemtime( $copy ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! $mtime || ( $mtime + self::member_ttl() ) < time() ) {
+			return null;
+		}
+
+		$reset = @filemtime( self::member_marker( $member['user'] ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( $reset && $mtime <= $reset ) {
+			return null;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		$raw = @file_get_contents( $copy );
+		if ( ! is_string( $raw ) || 0 !== strpos( $raw, self::MEMBER_HEADER ) ) {
+			return null;
+		}
+
+		$html = function_exists( 'gzdecode' ) ? @gzdecode( substr( $raw, strlen( self::MEMBER_HEADER ) ) ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		return is_string( $html ) && '' !== $html ? $html : null;
+	}
+
+	// =====================================================================
+	// Members (2.3.2)
+	// =====================================================================
+
+	/**
+	 * Is the member cache switched on?
+	 *
+	 * @since 2.3.2
+	 * @return bool
+	 */
+	public static function members_enabled() {
+		$opts = mbrpe()->get_options( 'cache' );
+		return ! empty( $opts['members'] ) && self::is_enabled();
+	}
+
+	/**
+	 * May this user have member copies?
+	 *
+	 * Anyone who can edit posts — contributors and up — never does. They are
+	 * the people who change the site, and they need to see what WordPress
+	 * renders now, edit links and all, not a copy from earlier.
+	 *
+	 * @since 2.3.2
+	 * @param WP_User|int $user User.
+	 * @return bool
+	 */
+	public static function member_eligible( $user ) {
+		if ( ! $user instanceof WP_User ) {
+			$user = get_userdata( (int) $user );
+		}
+		if ( ! $user || ! $user->exists() ) {
+			return false;
+		}
+
+		$eligible = ! user_can( $user, 'edit_posts' );
+
+		/**
+		 * Filter whether a logged-in user's pages may be cached for them.
+		 *
+		 * Return false for users whose pages change in ways WordPress cannot
+		 * see — live notifications, a balance kept on another system.
+		 *
+		 * @since 2.3.2
+		 * @param bool    $eligible Default: true unless the user can edit posts.
+		 * @param WP_User $user     User.
+		 */
+		return (bool) apply_filters( 'mbrpe_cache_member_eligible', $eligible, $user );
+	}
+
+	/**
+	 * Member keys for the current request.
+	 *
+	 * Only true for a logged-in member, with the member cache on, whose request
+	 * carries the login cookie WordPress has verified for them. That last check
+	 * is what makes the copies safe: the copy is filed under a hash of that
+	 * exact cookie, so the writer can only ever file a page under the cookie of
+	 * the member it was rendered for.
+	 *
+	 * @since 2.3.2
+	 * @return array|false array( 'session' => …, 'user' => … ), or false.
+	 */
+	public static function member() {
+		$user_id = get_current_user_id();
+		if ( null !== self::$member && self::$member_user === $user_id ) {
+			return self::$member;
+		}
+
+		self::$member        = false;
+		self::$member_user   = $user_id;
+		self::$member_reason = 'logged-in';
+
+		if ( ! $user_id || ! self::members_enabled() ) {
+			return false;
+		}
+
+		$user = wp_get_current_user();
+		if ( ! self::member_eligible( $user ) ) {
+			self::$member_reason = 'logged-in-staff';
+			return false;
+		}
+
+		self::$member_reason = 'member-cookie';
+
+		$config = MBRPE_Page_Cache_Dropin::build_config();
+		$name   = isset( $config['member_cookie'] ) ? (string) $config['member_cookie'] : '';
+		$secret = isset( $config['member_secret'] ) ? (string) $config['member_secret'] : '';
+		if ( '' === $name || '' === $secret || empty( $_COOKIE[ $name ] ) || ! is_string( $_COOKIE[ $name ] ) ) {
+			return false;
+		}
+
+		// The raw cookie, byte for byte as the drop-in sees it: WordPress has
+		// added slashes to $_COOKIE by now, so take them off again, and nothing
+		// else — sanitising would change the value and with it the key.
+		$value = wp_unslash( $_COOKIE[ $name ] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$parts = explode( '|', $value );
+		if ( 4 !== count( $parts ) || $parts[0] !== $user->user_login ) {
+			return false;
+		}
+		if ( (int) wp_validate_auth_cookie( $value, 'logged_in' ) !== (int) $user->ID ) {
+			return false;
+		}
+
+		self::$member_reason = '';
+		self::$member        = array(
+			'session' => self::member_hash( 's|' . $value, $secret ),
+			'user'    => self::member_hash( 'u|' . $user->user_login, $secret ),
+		);
+
+		return self::$member;
+	}
+
+	/**
+	 * Keyed hash used for member copies and reset markers.
+	 *
+	 * Mirror of mbrpe_cache_member_hash() in the drop-in.
+	 *
+	 * @since 2.3.2
+	 * @param string $data   Input.
+	 * @param string $secret Site secret.
+	 * @return string 32 hex characters.
+	 */
+	public static function member_hash( $data, $secret ) {
+		return substr( hash_hmac( 'sha256', $data, $secret ), 0, 32 );
+	}
+
+	/**
+	 * Secret for member keys, carried to the drop-in in config.php.
+	 *
+	 * Derived from the site's own login salt, so it is unique to the site, needs
+	 * no storage, and changes — invalidating every member copy — exactly when
+	 * the salts change and every member is logged out anyway.
+	 *
+	 * @since 2.3.2
+	 * @return string
+	 */
+	public static function member_secret() {
+		return hash_hmac( 'sha256', 'mbrpe-member-cache', wp_salt( 'logged_in' ) );
+	}
+
+	/**
+	 * Path of a member's copy of a page. Mirror of mbrpe_cache_member_file().
+	 *
+	 * @since 2.3.2
+	 * @param string $file   Shared entry path (….html).
+	 * @param array  $member Member keys.
+	 * @return string
+	 */
+	public static function member_file( $file, $member ) {
+		return substr( $file, 0, -5 ) . '~' . $member['session'] . '.php';
+	}
+
+	/**
+	 * Is this file name a member copy?
+	 *
+	 * @since 2.3.2
+	 * @param string $name File name.
+	 * @return bool
+	 */
+	public static function is_member_copy( $name ) {
+		return (bool) preg_match( '/~[0-9a-f]{32}\.php$/', (string) $name );
+	}
+
+	/**
+	 * Path of a member's reset marker.
+	 *
+	 * @since 2.3.2
+	 * @param string $user_hash Member's user hash.
+	 * @return string
+	 */
+	public static function member_marker( $user_hash ) {
+		return self::cache_dir() . '/members/' . $user_hash;
+	}
+
+	/**
+	 * How long a member copy is kept, in seconds.
+	 *
+	 * Ten hours, or less: never longer than the shared Cache Lifetime when one
+	 * is set, and never longer than five-twelfths of the nonce lifetime, so a
+	 * site that shortens nonce_life still never serves a dead nonce.
+	 *
+	 * @since 2.3.2
+	 * @param array|null $opts Cache options, or null for the saved ones.
+	 * @return int
+	 */
+	public static function member_ttl( $opts = null ) {
+		if ( ! is_array( $opts ) ) {
+			$opts = mbrpe()->get_options( 'cache' );
+		}
+
+		$nonce_life = (int) apply_filters( 'nonce_life', DAY_IN_SECONDS, 'mbrpe_member_cache' );
+		$safe       = max( 60, (int) floor( max( 0, $nonce_life ) * 5 / 12 ) );
+
+		$ttl = min( self::MEMBER_MAX_TTL, $safe );
+		if ( ! empty( $opts['ttl'] ) ) {
+			$ttl = min( $ttl, (int) $opts['ttl'] );
+		}
+
+		/**
+		 * Filter how long member copies are kept, in seconds.
+		 *
+		 * Can only shorten it: the nonce-safe ceiling always applies.
+		 *
+		 * @since 2.3.2
+		 * @param int $ttl Lifetime.
+		 */
+		$ttl = (int) apply_filters( 'mbrpe_cache_member_ttl', $ttl );
+
+		return max( 60, min( $ttl, $safe ) );
+	}
+
+	/**
+	 * Retire every member copy a user has, across all their sessions.
+	 *
+	 * Touches the member's reset marker; the drop-in only serves a copy whose
+	 * render began after the marker was last touched. One small write however
+	 * many copies the member has — this runs every time a member does
+	 * something, so it has to be cheap. Old copies are deleted by the hourly
+	 * sweep. The reason is kept in the marker for the debug header.
+	 *
+	 * The write is made at the very end of the request, not when the change
+	 * is noticed. A member's form submission is spotted as the request
+	 * starts, before the plugin handling it has saved anything; a page
+	 * another tab of theirs began rendering in between would still show the
+	 * old data, yet look newer than a marker touched at the start. Touched at
+	 * shutdown, after everything is saved, the marker postdates every render
+	 * that could have seen the old data.
+	 *
+	 * @since 2.3.2
+	 * @param int    $user_id User ID.
+	 * @param string $reason  Short label.
+	 * @return bool Whether a reset was queued (or, at shutdown, written).
+	 */
+	public static function purge_member( $user_id, $reason = 'manual' ) {
+		$user_id = (int) $user_id;
+		if ( ! $user_id || ! self::members_enabled() ) {
+			return false;
+		}
+		if ( isset( self::$members_reset[ $user_id ] ) && ! self::$members_flushed ) {
+			return true; // Already queued; the first reason is the useful one.
+		}
+
+		// Deliberately not limited to users who may have copies now: a member
+		// just promoted to editor still has copies from before, and the
+		// drop-in, which cannot see roles, would go on serving them.
+		$user = get_userdata( $user_id );
+		if ( ! $user ) {
+			return false;
+		}
+
+		$reason = substr( preg_replace( '/[^\x20-\x7E]/', '', (string) $reason ), 0, 100 );
+
+		// Something changed during shutdown itself, after the queue was
+		// written: write this one now.
+		if ( self::$members_flushed ) {
+			return self::write_member_marker( $user, $reason );
+		}
+
+		if ( ! self::$members_reset ) {
+			add_action( 'shutdown', array( __CLASS__, 'flush_member_resets' ), PHP_INT_MAX );
+		}
+		self::$members_reset[ $user_id ] = $reason;
+
+		return true;
+	}
+
+	/**
+	 * Write the reset markers queued during this request.
+	 *
+	 * @since 2.3.2
+	 * @return void
+	 */
+	public static function flush_member_resets() {
+		self::$members_flushed = true;
+		foreach ( self::$members_reset as $user_id => $reason ) {
+			$user = get_userdata( (int) $user_id );
+			if ( $user ) {
+				self::write_member_marker( $user, $reason );
+			}
+		}
+	}
+
+	/**
+	 * Touch one member's reset marker.
+	 *
+	 * @since 2.3.2
+	 * @param WP_User $user   User.
+	 * @param string  $reason Short label.
+	 * @return bool
+	 */
+	private static function write_member_marker( $user, $reason ) {
+		$config = MBRPE_Page_Cache_Dropin::build_config();
+		$secret = isset( $config['member_secret'] ) ? (string) $config['member_secret'] : '';
+		if ( '' === $secret ) {
+			return false;
+		}
+
+		$dir = self::cache_dir() . '/members';
+		if ( ! wp_mkdir_p( $dir ) ) {
+			return false;
+		}
+		self::protect_dir();
+
+		$marker = self::member_marker( self::member_hash( 'u|' . $user->user_login, $secret ) );
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		$ok = false !== @file_put_contents( $marker, $reason, LOCK_EX );
+		if ( $ok ) {
+			// The mtime is the whole signal: make sure it moves even when the
+			// contents are the same as last time.
+			@touch( $marker ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+
+		/**
+		 * Fires after a member's cached copies have been retired.
+		 *
+		 * @since 2.3.2
+		 * @param int    $user_id User ID.
+		 * @param string $reason  Why.
+		 */
+		do_action( 'mbrpe_cache_purged_member', (int) $user->ID, $reason );
+
+		return $ok;
+	}
+
 	// =====================================================================
 	// Buffering & storing
 	// =====================================================================
@@ -557,7 +1032,7 @@ class MBRPE_Page_Cache {
 		}
 
 		if ( $this->debug_header() ) {
-			header( 'X-MBR-Cache: MISS' );
+			header( 'X-MBR-Cache: ' . ( is_user_logged_in() ? 'MISS-MEMBER' : 'MISS' ) );
 		}
 
 		// WordPress already knows this is a 404, and a 404 is only stored when
@@ -611,6 +1086,11 @@ class MBRPE_Page_Cache {
 			return false;
 		}
 
+		$member = is_user_logged_in() ? self::member() : false;
+		if ( $member ) {
+			$file = self::member_file( $file, $member );
+		}
+
 		/**
 		 * Filter the HTML immediately before it is written to the cache.
 		 *
@@ -628,7 +1108,11 @@ class MBRPE_Page_Cache {
 		}
 
 		if ( ! empty( $this->options['signature'] ) ) {
-			$html .= "\n<!-- Cached by MBR Performance on " . esc_html( gmdate( 'Y-m-d H:i:s' ) ) . " UTC -->";
+			$html .= "\n<!-- Cached by MBR Performance on " . esc_html( gmdate( 'Y-m-d H:i:s' ) ) . ' UTC' . ( $member ? ' (member copy)' : '' ) . ' -->';
+		}
+
+		if ( $member ) {
+			return self::write_member( $file, $html );
 		}
 
 		return self::write( $file, $html, ! empty( $this->options['gzip'] ) );
@@ -712,11 +1196,18 @@ class MBRPE_Page_Cache {
 	 * @return bool
 	 */
 	private function is_cacheable_request() {
-		// Never cache a logged-in session. Caching per-role is a v2.1 feature and
-		// a genuinely hard one — every "logged-in caching" bug report in every
-		// caching plugin traces back to someone shipping it early.
+		// Logged-in visitors are only cached as members (2.3.2): the member
+		// cache must be on, they must not be able to edit posts, and the
+		// request must carry the login cookie WordPress verified for them.
+		// Their copies are theirs alone — never a shared copy per role, which
+		// is where every "logged-in caching" leak in every caching plugin
+		// comes from.
+		$member = false;
 		if ( is_user_logged_in() ) {
-			return $this->skip( 'logged-in' );
+			$member = self::member();
+			if ( ! $member ) {
+				return $this->skip( self::$member_reason );
+			}
 		}
 
 		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
@@ -797,6 +1288,10 @@ class MBRPE_Page_Cache {
 
 		if ( ! empty( $_COOKIE ) ) {
 			foreach ( array_keys( $_COOKIE ) as $name ) {
+				// A member's own login cookie is what makes this a member request.
+				if ( $member && (string) $name === (string) $config['member_cookie'] ) {
+					continue;
+				}
 				foreach ( (array) $config['exclude_cookies'] as $prefix ) {
 					if ( '' !== $prefix && 0 === strpos( $name, $prefix ) ) {
 						return $this->skip( 'excluded-cookie' );
@@ -863,12 +1358,24 @@ class MBRPE_Page_Cache {
 		// would hand the next visitor somebody else's session state. This single
 		// check prevents the majority of "the cache served me the wrong content"
 		// reports.
+		// WordPress sends its own no-store header on every logged-in page. On a
+		// member page that one is expected, and the member copy is served with
+		// it; any other no-store is a plugin asking for this page to be left
+		// alone, and is respected.
+		$member_nocache = '';
+		if ( is_user_logged_in() && self::member() ) {
+			$nocache        = wp_get_nocache_headers();
+			$member_nocache = isset( $nocache['Cache-Control'] ) ? strtolower( trim( (string) $nocache['Cache-Control'] ) ) : '';
+		}
+
 		foreach ( headers_list() as $header ) {
 			if ( 0 === stripos( $header, 'set-cookie:' ) ) {
 				return false;
 			}
 			if ( 0 === stripos( $header, 'cache-control:' ) && false !== stripos( $header, 'no-store' ) ) {
-				return false;
+				if ( '' === $member_nocache || strtolower( trim( substr( $header, 14 ) ) ) !== $member_nocache ) {
+					return false;
+				}
 			}
 		}
 
@@ -983,6 +1490,67 @@ class MBRPE_Page_Cache {
 		 * @param string $file Absolute path.
 		 */
 		do_action( 'mbrpe_cache_stored', $file );
+
+		return true;
+	}
+
+	/**
+	 * Write a member copy.
+	 *
+	 * Stored gzip-compressed behind MEMBER_HEADER: a member copy is one of
+	 * potentially thousands, so it is kept at about a fifth of the size, and
+	 * the .php wrapper means a direct request for it runs the header and stops.
+	 *
+	 * The file's mtime is set to when this request started, not when it ended,
+	 * so a page whose render overlapped a reset — the member saved something
+	 * while it was being built — counts as older than the reset and is never
+	 * served.
+	 *
+	 * @since 2.3.2
+	 * @param string $file Member copy path.
+	 * @param string $html Content.
+	 * @return bool
+	 */
+	public static function write_member( $file, $html ) {
+		if ( ! function_exists( 'gzencode' ) ) {
+			return false;
+		}
+
+		$dir = dirname( $file );
+		if ( ! wp_mkdir_p( $dir ) ) {
+			return false;
+		}
+		self::protect_dir();
+
+		$gz = gzencode( $html, 6 );
+		if ( false === $gz ) {
+			return false;
+		}
+
+		$tmp = $file . '.' . wp_generate_password( 8, false ) . '.tmp';
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === @file_put_contents( $tmp, self::MEMBER_HEADER . $gz, LOCK_EX ) ) {
+			return false;
+		}
+
+		$started = isset( $_SERVER['REQUEST_TIME'] ) ? (int) $_SERVER['REQUEST_TIME'] : time();
+		@touch( $tmp, min( $started, time() ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		if ( ! @rename( $tmp, $file ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+			return false;
+		}
+
+		@chmod( $file, 0644 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		/**
+		 * Fires after a member copy has been written.
+		 *
+		 * @since 2.3.2
+		 * @param string $file Absolute path.
+		 */
+		do_action( 'mbrpe_cache_stored_member', $file );
 
 		return true;
 	}
@@ -1130,9 +1698,10 @@ class MBRPE_Page_Cache {
 	 * @return int Entries removed.
 	 */
 	public static function purge_expired() {
-		$opts = mbrpe()->get_options( 'cache' );
-		$ttl  = isset( $opts['ttl'] ) ? (int) $opts['ttl'] : 0;
-		if ( $ttl <= 0 ) {
+		$opts    = mbrpe()->get_options( 'cache' );
+		$ttl     = isset( $opts['ttl'] ) ? (int) $opts['ttl'] : 0;
+		$members = ! empty( $opts['members'] );
+		if ( $ttl <= 0 && ! $members ) {
 			return 0;
 		}
 
@@ -1143,6 +1712,11 @@ class MBRPE_Page_Cache {
 
 		$cutoff  = time() - $ttl;
 		$removed = 0;
+
+		// 2.3.2: member copies and reset markers past the member lifetime. A
+		// marker that old can go too — every copy it was guarding is older
+		// still, and expired.
+		$member_cutoff = time() - self::member_ttl( $opts );
 
 		try {
 			$iterator = new RecursiveIteratorIterator(
@@ -1159,6 +1733,15 @@ class MBRPE_Page_Cache {
 				continue;
 			}
 			$name = $item->getFilename();
+			if ( self::is_member_copy( $name ) || ( 'members' === basename( $item->getPath() ) && preg_match( '/^[0-9a-f]{32}$/', $name ) ) ) {
+				if ( $item->getMTime() < $member_cutoff ) {
+					@unlink( $item->getPathname() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+				}
+				continue;
+			}
+			if ( $ttl <= 0 ) {
+				continue;
+			}
 			if ( '.html' !== substr( $name, -5 ) && '.gz' !== substr( $name, -3 ) ) {
 				continue;
 			}
@@ -1241,6 +1824,7 @@ class MBRPE_Page_Cache {
 		$started = microtime( true );
 		$stats   = array(
 			'files'     => 0,
+			'members'   => 0,
 			'bytes'     => 0,
 			'generated' => time(),
 		);
@@ -1262,6 +1846,8 @@ class MBRPE_Page_Cache {
 				$stats['bytes'] += $item->getSize();
 				if ( '.html' === substr( $item->getFilename(), -5 ) ) {
 					++$stats['files'];
+				} elseif ( self::is_member_copy( $item->getFilename() ) ) {
+					++$stats['members'];
 				}
 			}
 		} catch ( Exception $e ) {
@@ -1283,6 +1869,15 @@ class MBRPE_Page_Cache {
 	 */
 	public static function stats_text() {
 		$stats = self::stats();
+		if ( ! empty( $stats['members'] ) ) {
+			return sprintf(
+				/* translators: 1: page count, 2: member copy count, 3: human-readable size */
+				_n( '%1$s pages and %2$s member copy, %3$s on disk', '%1$s pages and %2$s member copies, %3$s on disk', (int) $stats['members'], 'mbr-performance' ),
+				number_format_i18n( $stats['files'] ),
+				number_format_i18n( $stats['members'] ),
+				size_format( $stats['bytes'], 1 )
+			);
+		}
 		return sprintf(
 			/* translators: 1: page count, 2: human-readable size */
 			__( '%1$s pages, %2$s on disk', 'mbr-performance' ),

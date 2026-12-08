@@ -161,7 +161,7 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 				<td>
 					<input type="checkbox" name="mbrpe_options[cache][enabled]" id="cache_enabled" value="1" <?php checked( ! empty( $cache['enabled'] ) ); ?> <?php disabled( (bool) $health['competing'] ); ?>>
 					<p class="description">
-						<?php esc_html_e( 'Logged-in visitors are never served from cache, and nor is any page that sets a cookie. Saving this tab installs the drop-in and clears anything already stored.', 'mbr-performance' ); ?>
+						<?php esc_html_e( 'Logged-in visitors are never served the shared copy of a page — only, if you switch it on below, their own — and no page that sets a cookie is ever stored. Saving this tab installs the drop-in and clears anything already stored.', 'mbr-performance' ); ?>
 					</p>
 				</td>
 			</tr>
@@ -259,6 +259,52 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 				<td>
 					<input type="checkbox" name="mbrpe_options[cache][signature]" id="cache_signature" value="1" <?php checked( ! empty( $cache['signature'] ) ); ?>>
 					<p class="description"><?php esc_html_e( 'Appends an HTML comment recording when the page was cached. Visible in view-source only.', 'mbr-performance' ); ?></p>
+				</td>
+			</tr>
+		</table>
+	</div>
+
+	<!-- ================= MEMBERS (2.3.2) ================= -->
+	<?php
+	$member_ttl  = MBRPE_Page_Cache::member_ttl( $cache );
+	$member_life = $member_ttl >= 2 * HOUR_IN_SECONDS
+		/* translators: %s: number of hours */
+		? sprintf( _n( '%s hour', '%s hours', (int) floor( $member_ttl / HOUR_IN_SECONDS ), 'mbr-performance' ), number_format_i18n( floor( $member_ttl / HOUR_IN_SECONDS ) ) )
+		/* translators: %s: number of minutes */
+		: sprintf( _n( '%s minute', '%s minutes', (int) floor( $member_ttl / MINUTE_IN_SECONDS ), 'mbr-performance' ), number_format_i18n( floor( $member_ttl / MINUTE_IN_SECONDS ) ) );
+	?>
+	<div class="mbr-performance-section">
+		<h2><?php esc_html_e( 'Logged-in Members', 'mbr-performance' ); ?></h2>
+		<p class="description" style="max-width:820px;">
+			<?php esc_html_e( 'For membership, course and recipe sites where members log in to see their content. Each member gets their own cached copy of the pages they visit — never anyone else\'s, and never the copy visitors who are not logged in see — so the second time they open a page it comes from the cache instead of being built again.', 'mbr-performance' ); ?>
+		</p>
+		<table class="form-table">
+			<tr>
+				<th scope="row">
+					<label for="cache_members">
+						<?php esc_html_e( 'Cache Pages for Members', 'mbr-performance' ); ?>
+						<span class="mbr-tooltip" data-tip="<?php esc_attr_e( 'A separate cache for each logged-in member, like WP Rocket\'s User Cache.', 'mbr-performance' ); ?>">?</span>
+					</label>
+				</th>
+				<td>
+					<input type="checkbox" name="mbrpe_options[cache][members]" id="cache_members" value="1" <?php checked( ! empty( $cache['members'] ) ); ?> <?php disabled( (bool) $health['competing'] ); ?>>
+					<ul style="list-style:disc;margin:6px 0 0 20px;max-width:760px;" class="description">
+						<li><?php esc_html_e( 'Anyone who can edit posts — administrators, editors, authors, contributors — is never cached, so the people changing the site always see it as it is now.', 'mbr-performance' ); ?></li>
+						<li>
+							<?php
+							printf(
+								/* translators: %s: a length of time, such as "10 hours" */
+								esc_html__( 'A member\'s copy is kept for %s at most — less than the life of a WordPress security token, so every form and button on it still works. A shorter Cache Lifetime above shortens it too.', 'mbr-performance' ),
+								esc_html( $member_life )
+							);
+							?>
+						</li>
+						<li><?php esc_html_e( 'All of a member\'s copies are cleared whenever they do something — submit a form, save a favourite, comment, buy — and whenever they log in or out or their profile, role or membership changes. Editing a page clears every member\'s copy of it along with the shared one.', 'mbr-performance' ); ?></li>
+						<li><?php esc_html_e( 'Not suited to pages that change for a member without them doing anything: live notifications, messages from other members, a points balance kept on another system. Exclude those pages under Never Cache.', 'mbr-performance' ); ?></li>
+					</ul>
+					<p class="description" style="max-width:760px;">
+						<?php esc_html_e( 'With Send Debug Headers on, a member\'s page shows X-MBR-Cache: HIT-MEMBER or MISS-MEMBER, and X-MBR-Cache-Note says what last cleared their copies. Saving this tab clears the whole cache.', 'mbr-performance' ); ?>
+					</p>
 				</td>
 			</tr>
 		</table>

@@ -36,12 +36,26 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Drop-in contract version. Compared against MBRPE_Page_Cache_Dropin::DROPIN_VERSION.
 if ( ! defined( 'MBRPE_DROPIN_VERSION' ) ) {
-	define( 'MBRPE_DROPIN_VERSION', '2.3.0' );
+	define( 'MBRPE_DROPIN_VERSION', '2.3.2' );
 }
 
 // Cache-key algorithm version. Must match MBRPE_Page_Cache::KEY_ALGO.
 if ( ! defined( 'MBRPE_CACHE_KEY_ALGO' ) ) {
 	define( 'MBRPE_CACHE_KEY_ALGO', 1 );
+}
+
+// Member-copy key algorithm version. Must match MBRPE_Page_Cache::MEMBER_ALGO.
+if ( ! defined( 'MBRPE_CACHE_MEMBER_ALGO' ) ) {
+	define( 'MBRPE_CACHE_MEMBER_ALGO', 1 );
+}
+
+// First bytes of every member copy. Must match MBRPE_Page_Cache::MEMBER_HEADER.
+// Member copies are .php files so that a direct request for one runs this and
+// stops, instead of handing a member's page to whoever guessed the path; the
+// compiler never reads past __halt_compiler(), so the gzip data after it is
+// never parsed either.
+if ( ! defined( 'MBRPE_CACHE_MEMBER_HEADER' ) ) {
+	define( 'MBRPE_CACHE_MEMBER_HEADER', '<?php exit; __halt_compiler();' );
 }
 
 /**
@@ -119,8 +133,17 @@ function mbrpe_advanced_cache_boot() {
 		return;
 	}
 
+	// Logged-in members (2.3.2). With the member cache switched on, a valid
+	// login cookie sends the request to that member's own copies instead of
+	// bypassing the cache. Every check below still applies to them.
+	$member = mbrpe_cache_member( $config );
+	if ( false === $member ) {
+		return; // A login cookie we cannot use: let WordPress decide.
+	}
+
 	// Cookie exclusions — logged in, commented, password-protected, has a cart.
-	if ( mbrpe_cache_cookie_excluded( $config ) ) {
+	// A member's own login cookie is the one exception.
+	if ( mbrpe_cache_cookie_excluded( $config, $member ? (string) $config['member_cookie'] : '' ) ) {
 		return;
 	}
 
@@ -156,6 +179,13 @@ function mbrpe_advanced_cache_boot() {
 	// have to redo all of the above work.
 	if ( ! defined( 'MBRPE_CACHE_CHECKED' ) ) {
 		define( 'MBRPE_CACHE_CHECKED', true );
+	}
+
+	// A member is served their own copy or nothing. No stampede protection:
+	// only this member's requests ever ask for this copy.
+	if ( $member ) {
+		mbrpe_cache_member_serve( mbrpe_cache_member_file( $file, $member ), $member, $config );
+		return;
 	}
 
 	$mtime = @filemtime( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a racing purge is expected, not exceptional.
@@ -422,15 +452,20 @@ function mbrpe_cache_path_is_canonical( $path, $config ) {
  * Matched as prefixes, because WordPress suffixes most of its cookies with a
  * site hash (wordpress_logged_in_a1b2c3...).
  *
- * @param array $config Drop-in config.
+ * @since 2.3.2 $allow, for a member's own login cookie.
+ * @param array  $config Drop-in config.
+ * @param string $allow  One cookie name to ignore, or ''.
  * @return bool
  */
-function mbrpe_cache_cookie_excluded( $config ) {
+function mbrpe_cache_cookie_excluded( $config, $allow = '' ) {
 	if ( empty( $_COOKIE ) || empty( $config['exclude_cookies'] ) ) {
 		return false;
 	}
 
 	foreach ( array_keys( $_COOKIE ) as $name ) {
+		if ( '' !== $allow && (string) $name === $allow ) {
+			continue;
+		}
 		foreach ( $config['exclude_cookies'] as $prefix ) {
 			if ( '' !== $prefix && 0 === strpos( $name, $prefix ) ) {
 				return true;
@@ -713,6 +748,196 @@ function mbrpe_cache_is_mobile( $config ) {
 		: 'Mobile|Android|Silk/|Kindle|BlackBerry|Opera Mini|Opera Mobi';
 
 	return (bool) preg_match( '#' . str_replace( '#', '\#', $pattern ) . '#i', $agent );
+}
+
+/**
+ * Work out whether this request is from a logged-in member with a usable
+ * login cookie, and if so which copies are theirs.
+ *
+ * The drop-in runs before the database is connected, so it cannot check that a
+ * login cookie is genuine. It does not need to. A member's copies are filed
+ * under a keyed hash of their whole login cookie, which carries WordPress's own
+ * HMAC and session token: only the exact cookie WordPress issued finds them,
+ * and only the plugin — after WordPress has verified that cookie — ever
+ * writes them. A forged cookie, or a real one from another session, hashes to
+ * a file that does not exist, and the request renders normally.
+ *
+ * Copies are per session, not just per member, because WordPress ties nonces
+ * to the session: a copy built for a member's phone would carry nonces their
+ * laptop's session cannot use.
+ *
+ * @since 2.3.2
+ * @param array $config Drop-in config.
+ * @return array|null|false Member keys; null when this is not a member request
+ *                          (the normal cookie rules then apply); false when a
+ *                          login cookie is present but unusable — malformed or
+ *                          expired — so the request must go to WordPress.
+ */
+function mbrpe_cache_member( $config ) {
+	if ( empty( $config['member_cache'] ) || empty( $config['member_cookie'] ) || empty( $config['member_secret'] ) ) {
+		return null;
+	}
+	if ( ! isset( $config['member_algo'] ) || (int) $config['member_algo'] !== (int) MBRPE_CACHE_MEMBER_ALGO ) {
+		return null;
+	}
+
+	$name = (string) $config['member_cookie'];
+	if ( ! isset( $_COOKIE[ $name ] ) || ! is_string( $_COOKIE[ $name ] ) ) {
+		return null;
+	}
+
+	$value = $_COOKIE[ $name ];
+	if ( strlen( $value ) > 4096 ) {
+		return false;
+	}
+
+	// WordPress's format: login|expiration|token|hmac.
+	$parts = explode( '|', $value );
+	if ( 4 !== count( $parts ) || '' === $parts[0] || '' === $parts[2] || '' === $parts[3] ) {
+		return false;
+	}
+	if ( ! ctype_digit( $parts[1] ) || (int) $parts[1] < time() ) {
+		return false;
+	}
+
+	$secret = (string) $config['member_secret'];
+
+	return array(
+		'session' => mbrpe_cache_member_hash( 's|' . $value, $secret ),
+		'user'    => mbrpe_cache_member_hash( 'u|' . $parts[0], $secret ),
+	);
+}
+
+/**
+ * Keyed hash used for member copies and reset markers.
+ *
+ * Mirror of MBRPE_Page_Cache::member_hash(). Keep the two identical.
+ *
+ * @since 2.3.2
+ * @param string $data   Input.
+ * @param string $secret Site secret from the config.
+ * @return string 32 hex characters.
+ */
+function mbrpe_cache_member_hash( $data, $secret ) {
+	return substr( hash_hmac( 'sha256', $data, $secret ), 0, 32 );
+}
+
+/**
+ * A member's copy of a page sits next to the shared copy, so purging a URL
+ * clears every member's copy of it too.
+ *
+ * Mirror of MBRPE_Page_Cache::member_file(). Keep the two identical.
+ *
+ * @since 2.3.2
+ * @param string $file   Shared entry path (….html).
+ * @param array  $member Keys from mbrpe_cache_member().
+ * @return string
+ */
+function mbrpe_cache_member_file( $file, $member ) {
+	return substr( $file, 0, -5 ) . '~' . $member['session'] . '.php';
+}
+
+/**
+ * Serve a member's own copy of this page, if it is still good, and stop.
+ *
+ * A copy is good while it is younger than the member lifetime — kept shorter
+ * than the life of a WordPress nonce, so every form and button on it still
+ * works — and newer than the member's reset marker. The plugin touches that
+ * marker whenever something about the member changes (they log in or out,
+ * submit a form, their profile, role or membership changes), which retires
+ * all of their copies at once.
+ *
+ * @since 2.3.2
+ * @param string $copy   Member copy path.
+ * @param array  $member Keys from mbrpe_cache_member().
+ * @param array  $config Drop-in config.
+ * @return void Returns to let WordPress render; exits when it serves.
+ */
+function mbrpe_cache_member_serve( $copy, $member, $config ) {
+	$mtime = @filemtime( $copy ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( ! $mtime ) {
+		return;
+	}
+
+	$ttl = isset( $config['member_ttl'] ) ? (int) $config['member_ttl'] : 0;
+	if ( $ttl <= 0 || ( $mtime + $ttl ) < time() ) {
+		return;
+	}
+
+	$debug  = ! empty( $config['debug_header'] );
+	$marker = rtrim( (string) $config['cache_dir'], '/' ) . '/members/' . $member['user'];
+	$reset  = @filemtime( $marker ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( $reset && $mtime <= $reset ) {
+		if ( $debug ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+			$why = (string) @file_get_contents( $marker, false, null, 0, 120 );
+			$why = preg_replace( '/[^\x20-\x7E]/', '', $why );
+			header( 'X-MBR-Cache-Note: member copies reset' . ( '' !== $why ? ' by ' . $why : '' ) );
+		}
+		return;
+	}
+
+	// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged
+	$handle = @fopen( $copy, 'rb' );
+	if ( ! $handle ) {
+		return;
+	}
+
+	$head_len = strlen( MBRPE_CACHE_MEMBER_HEADER );
+	if ( fread( $handle, $head_len ) !== MBRPE_CACHE_MEMBER_HEADER ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return;
+	}
+
+	$size = (int) @filesize( $copy ) - $head_len; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( $size <= 0 ) {
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return;
+	}
+
+	// Copies are stored compressed. Nearly every client takes them as they
+	// are; for the rare one that does not, decompress before any header goes
+	// out, so a bad copy can still fall back to a normal render.
+	$accepts_gzip = isset( $_SERVER['HTTP_ACCEPT_ENCODING'] )
+		&& false !== stripos( (string) $_SERVER['HTTP_ACCEPT_ENCODING'], 'gzip' );
+
+	$body = null;
+	if ( ! $accepts_gzip ) {
+		$body = function_exists( 'gzdecode' ) ? @gzdecode( (string) stream_get_contents( $handle ) ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $body ) {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			return;
+		}
+	}
+
+	// The same no-store headers WordPress sends on every logged-in page, so no
+	// browser or proxy keeps a member's page around after they log out.
+	header( 'Content-Type: text/html; charset=UTF-8' );
+	header( 'Expires: Wed, 11 Jan 1984 05:00:00 GMT' );
+	header( 'Cache-Control: no-cache, must-revalidate, max-age=0, no-store, private' );
+	if ( $debug ) {
+		header( 'X-MBR-Cache: HIT-MEMBER' );
+		header( 'X-MBR-Cache-Age: ' . max( 0, time() - $mtime ) );
+	}
+
+	if ( null === $body ) {
+		header( 'Content-Encoding: gzip' );
+		header( 'Vary: Accept-Encoding' );
+		header( 'Content-Length: ' . $size );
+	} else {
+		header( 'Content-Length: ' . strlen( $body ) );
+	}
+
+	if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'HEAD' === strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) ) {
+		exit;
+	}
+
+	if ( null === $body ) {
+		fpassthru( $handle );
+	} else {
+		echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a stored page.
+	}
+	exit;
 }
 
 /**

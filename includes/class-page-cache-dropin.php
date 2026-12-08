@@ -30,7 +30,7 @@ class MBRPE_Page_Cache_Dropin {
 	/**
 	 * Contract version. Must match MBRPE_DROPIN_VERSION in the drop-in template.
 	 */
-	const DROPIN_VERSION = '2.3.0';
+	const DROPIN_VERSION = '2.3.2';
 
 	/**
 	 * Absolute path to the installed drop-in.
@@ -404,6 +404,8 @@ class MBRPE_Page_Cache_Dropin {
 
 		$opts = mbrpe()->get_options( 'cache' );
 
+		$members = ! empty( $opts['members'] );
+
 		$structure      = get_option( 'permalink_structure' );
 		$trailing_slash = null;
 		if ( ! empty( $structure ) ) {
@@ -434,6 +436,13 @@ class MBRPE_Page_Cache_Dropin {
 			// already rebuilding the same page, in seconds. 0 switches the
 			// stampede protection off.
 			'lock_wait'           => 15,
+			// 2.3.2: per-member copies for logged-in members. The secret and
+			// the cookie name are only written while the member cache is on.
+			'member_cache'        => $members,
+			'member_algo'         => MBRPE_Page_Cache::MEMBER_ALGO,
+			'member_cookie'       => ( $members && defined( 'LOGGED_IN_COOKIE' ) ) ? LOGGED_IN_COOKIE : '',
+			'member_secret'       => $members ? MBRPE_Page_Cache::member_secret() : '',
+			'member_ttl'          => MBRPE_Page_Cache::member_ttl( $opts ),
 		);
 
 		/**

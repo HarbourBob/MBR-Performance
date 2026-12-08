@@ -103,6 +103,29 @@ class MBRPE_Page_Cache_Purge {
 		add_action( 'profile_update', array( $this, 'on_user_event' ) );
 		add_action( 'deleted_user', array( $this, 'on_user_event' ) );
 
+		// ---- Members (2.3.2) --------------------------------------------
+		// Anything that could change what a logged-in member sees retires all
+		// of that member's copies at once (MBRPE_Page_Cache::purge_member()).
+		// Registered only while the member cache is on. The modules load at
+		// init 999, so the request check hangs off wp_loaded, which comes after.
+		if ( MBRPE_Page_Cache::members_enabled() ) {
+			add_action( 'wp_loaded', array( $this, 'on_member_request' ) );
+			add_action( 'wp_login', array( $this, 'on_member_login' ), 10, 2 );
+			add_action( 'wp_logout', array( $this, 'on_member_logout' ) );
+			add_action( 'profile_update', array( $this, 'on_member_profile' ) );
+			add_action( 'set_user_role', array( $this, 'on_member_role' ) );
+			add_action( 'add_user_role', array( $this, 'on_member_role' ) );
+			add_action( 'remove_user_role', array( $this, 'on_member_role' ) );
+			add_action( 'delete_user', array( $this, 'on_member_deleted' ) );
+			foreach ( array( 'added_user_meta', 'updated_user_meta', 'deleted_user_meta' ) as $hook ) {
+				add_action( $hook, array( $this, 'on_member_meta' ), 10, 3 );
+			}
+			// Paid Memberships Pro keeps levels in its own tables, not user meta.
+			add_action( 'pmpro_after_change_membership_level', array( $this, 'on_pmpro_level' ), 10, 2 );
+			// For everything else: do_action( 'mbrpe_purge_member_cache', $user_id ).
+			add_action( 'mbrpe_purge_member_cache', array( $this, 'on_member_action' ) );
+		}
+
 		// ---- WooCommerce ------------------------------------------------
 		// Stock movements change price/availability markup on product pages and
 		// on every archive the product appears in.
@@ -217,6 +240,232 @@ class MBRPE_Page_Cache_Purge {
 			self::purge_url( $link, true );
 		}
 		self::purge_front();
+	}
+
+	/**
+	 * A member did something: retire their copies.
+	 *
+	 * Any request from a logged-in member other than a plain page view — a
+	 * form, a checkout, a rating, saving a favourite, an AJAX or REST call —
+	 * may change what their pages show, and the plugin doing it may tell
+	 * WordPress nothing about it. Treating every such request as a change is
+	 * the only rule that works without knowing every plugin. Background
+	 * requests that change nothing (the Heartbeat, WooCommerce's cart
+	 * fragments, the RUM beacon) are let through, so they do not empty the
+	 * member's cache every minute.
+	 *
+	 * @since 2.3.2
+	 * @return void
+	 */
+	public function on_member_request() {
+		if ( ! is_user_logged_in() ) {
+			return;
+		}
+
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
+		if ( in_array( $method, array( 'GET', 'HEAD', 'OPTIONS' ), true ) ) {
+			return;
+		}
+
+		$what = self::describe_request();
+
+		/**
+		 * Filter the requests that never reset a member's cached copies.
+		 *
+		 * Each entry is matched as a prefix of a label such as "ajax:heartbeat",
+		 * "wc-ajax:get_refreshed_fragments", "rest:/wp/v2/comments" or
+		 * "path:/my-account/". Add a plugin's background polling here if it
+		 * keeps resetting members' copies; the X-MBR-Cache-Note debug header
+		 * shows which request did it.
+		 *
+		 * @since 2.3.2
+		 * @param string[] $background Prefixes.
+		 */
+		$background = (array) apply_filters(
+			'mbrpe_cache_member_background_requests',
+			array( 'ajax:heartbeat', 'wc-ajax:get_refreshed_fragments', 'rest:/mbrpe/v1/rum' )
+		);
+		foreach ( $background as $prefix ) {
+			$prefix = (string) $prefix;
+			if ( '' !== $prefix && 0 === strpos( $what, $prefix ) ) {
+				return;
+			}
+		}
+
+		MBRPE_Page_Cache::purge_member( get_current_user_id(), $method . ' ' . $what );
+	}
+
+	/**
+	 * Short label for the current request, for matching and for the debug note.
+	 *
+	 * @since 2.3.2
+	 * @return string
+	 */
+	private static function describe_request() {
+		// phpcs:disable WordPress.Security.NonceVerification -- read only, to label the request.
+		if ( wp_doing_ajax() ) {
+			$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+			return 'ajax:' . $action;
+		}
+		if ( isset( $_GET['wc-ajax'] ) ) {
+			return 'wc-ajax:' . sanitize_key( wp_unslash( $_GET['wc-ajax'] ) );
+		}
+		if ( isset( $_GET['rest_route'] ) ) {
+			return 'rest:/' . ltrim( sanitize_text_field( wp_unslash( $_GET['rest_route'] ) ), '/' );
+		}
+		// phpcs:enable WordPress.Security.NonceVerification
+
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '/';
+		$path = (string) strtok( $uri, '?' );
+
+		$prefix = '/' . trim( rest_get_url_prefix(), '/' ) . '/';
+		$pos    = strpos( $path, $prefix );
+		if ( false !== $pos ) {
+			return 'rest:/' . substr( $path, $pos + strlen( $prefix ) );
+		}
+
+		return 'path:' . $path;
+	}
+
+	/**
+	 * A member logged in. Their new session gets new copies anyway; this
+	 * also clears out the ones from sessions before it.
+	 *
+	 * @since 2.3.2
+	 * @param string  $login Login name.
+	 * @param WP_User $user  User.
+	 * @return void
+	 */
+	public function on_member_login( $login, $user = null ) {
+		if ( $user instanceof WP_User ) {
+			MBRPE_Page_Cache::purge_member( $user->ID, 'login' );
+		}
+	}
+
+	/**
+	 * A member logged out.
+	 *
+	 * @since 2.3.2
+	 * @param int $user_id User ID (WordPress 5.5+).
+	 * @return void
+	 */
+	public function on_member_logout( $user_id = 0 ) {
+		MBRPE_Page_Cache::purge_member( $user_id ? (int) $user_id : get_current_user_id(), 'logout' );
+	}
+
+	/**
+	 * A member's profile was saved, by them or by an administrator.
+	 *
+	 * @since 2.3.2
+	 * @param int $user_id User ID.
+	 * @return void
+	 */
+	public function on_member_profile( $user_id ) {
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'profile' );
+	}
+
+	/**
+	 * A member's role changed — including a member promoted to a role that
+	 * is never cached, whose copies from before must stop being served.
+	 *
+	 * @since 2.3.2
+	 * @param int $user_id User ID.
+	 * @return void
+	 */
+	public function on_member_role( $user_id ) {
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'role' );
+	}
+
+	/**
+	 * A member is about to be deleted.
+	 *
+	 * @since 2.3.2
+	 * @param int $user_id User ID.
+	 * @return void
+	 */
+	public function on_member_deleted( $user_id ) {
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'deleted' );
+	}
+
+	/**
+	 * A member's user meta changed.
+	 *
+	 * Most membership, course and favourites plugins keep what a member has
+	 * access to in user meta, and WordPress keeps login sessions there too —
+	 * so this one hook covers a membership changing, a session being revoked
+	 * ("log out everywhere else", a password change) and most plugin data,
+	 * with no plugin-specific code. A short list of keys that only remember
+	 * how wp-admin screens are laid out is ignored.
+	 *
+	 * @since 2.3.2
+	 * @param int|array $meta_ids Meta ID(s).
+	 * @param int       $user_id  User ID.
+	 * @param string    $meta_key Meta key.
+	 * @return void
+	 */
+	public function on_member_meta( $meta_ids, $user_id, $meta_key ) {
+		$meta_key = (string) $meta_key;
+
+		global $wpdb;
+		$prefix  = $wpdb->get_blog_prefix();
+		$ignored = array(
+			$prefix . 'user-settings',
+			$prefix . 'user-settings-time',
+			$prefix . 'dashboard_quick_press_last_post_id',
+			'dismissed_wp_pointers',
+			'community-events-location',
+			'closedpostboxes_',
+			'metaboxhidden_',
+			'meta-box-order_',
+			'screen_layout_',
+		);
+
+		// Screen Options: manage{screen}columnshidden, {screen}_per_page.
+		if ( 'columnshidden' === substr( $meta_key, -13 ) || '_per_page' === substr( $meta_key, -9 ) ) {
+			return;
+		}
+
+		/**
+		 * Filter the user meta keys that never reset a member's cached copies.
+		 *
+		 * Matched as prefixes.
+		 *
+		 * @since 2.3.2
+		 * @param string[] $ignored  Prefixes.
+		 * @param string   $meta_key The key that changed.
+		 */
+		$ignored = (array) apply_filters( 'mbrpe_cache_member_ignored_meta', $ignored, $meta_key );
+		foreach ( $ignored as $prefix_key ) {
+			$prefix_key = (string) $prefix_key;
+			if ( '' !== $prefix_key && 0 === strpos( $meta_key, $prefix_key ) ) {
+				return;
+			}
+		}
+
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'meta:' . $meta_key );
+	}
+
+	/**
+	 * Paid Memberships Pro changed a member's level.
+	 *
+	 * @since 2.3.2
+	 * @param int $level_id New level ID.
+	 * @param int $user_id  User ID.
+	 * @return void
+	 */
+	public function on_pmpro_level( $level_id, $user_id ) {
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'membership-level' );
+	}
+
+	/**
+	 * Public trigger: do_action( 'mbrpe_purge_member_cache', $user_id ).
+	 *
+	 * @since 2.3.2
+	 * @param int $user_id User ID.
+	 * @return void
+	 */
+	public function on_member_action( $user_id ) {
+		MBRPE_Page_Cache::purge_member( (int) $user_id, 'api' );
 	}
 
 	/**
@@ -400,7 +649,8 @@ class MBRPE_Page_Cache_Purge {
 	 * Purge a single URL.
 	 *
 	 * Deletes every variant of that one page — desktop, mobile, query-string
-	 * keyed, gzip siblings — by clearing the files in its directory. Child
+	 * keyed, gzip siblings, members' copies — by clearing the files in its
+	 * directory. Child
 	 * directories are left alone unless $recursive is true, because /blog/'s
 	 * children are entirely separate pages.
 	 *
@@ -612,7 +862,9 @@ class MBRPE_Page_Cache_Purge {
 				if ( is_dir( $target ) ) {
 					continue;
 				}
-				if ( '.html' !== substr( $file, -5 ) && '.gz' !== substr( $file, -3 ) ) {
+				// 2.3.2: members' copies of the page go with it.
+				$member_copy = MBRPE_Page_Cache::is_member_copy( $file );
+				if ( ! $member_copy && '.html' !== substr( $file, -5 ) && '.gz' !== substr( $file, -3 ) ) {
 					continue;
 				}
 				if ( @unlink( $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
