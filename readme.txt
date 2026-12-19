@@ -1,9 +1,9 @@
 === MBR Performance ===
 Tags: performance, optimization, speed, cache, page cache, object cache, memcached, database, webp
 Requires at least: 5.9
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.3.2
+Stable tag: 2.9.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -11,13 +11,27 @@ Comprehensive WordPress performance plugin: full page caching with cache preload
 
 == Description ==
 
+Open Asset Manager to inspect WordPress handles, unload selected scripts and styles or change JavaScript and CSS settings for one page. Try a private preview before saving. See pages 64 and 65 of the bundled guide.
+
+Open Performance > Guardian to choose pages and run your first check. Scheduled checks, alert emails and weekly reports are off by default. With RUM enabled, Guardian compares visitor metrics alongside separate page scan estimates. Optional emails include monitored paths and results and go to the site administrator. See pages 61 to 63 of the bundled guide.
+
+Open Performance > Intelligence to compare real visitor metrics before and after a settings change, review the event timeline and investigate alerts. See pages 59 and 60 of the bundled guide.
+
+Use Performance Doctor 2.0 to save a baseline, try one guided recommendation and compare the original pages. See pages 6 to 8 of the bundled guide.
+
 MBR Performance is a powerful, all-in-one performance optimization plugin that gives you complete control over your WordPress site's performance.
 
 As of 2.0.0 it includes a full page cache, so it no longer needs a separate caching plugin alongside it, from 2.2.0 a persistent object cache backed by Memcached, from 2.3.0 cache preloading, and from 2.3.2 caching for logged-in members. If you already run one, MBR Performance detects it and leaves page caching switched off rather than fighting it — every other optimisation continues to work as before.
 
-A comprehensive User Guide (PDF) is bundled in the ZIP file.
+Open Dashboard for cache status, real visitor metrics, the cache inspector and purge history. See pages 57 and 58 of the bundled User Guide (PDF).
 
 = Features =
+
+**Settings history and rollback (new in 2.4.0)**
+* History keeps the 20 most recent replaced configurations locally for each site. It shows who made each change, the date, the plugin version and fields that differ from the current settings.
+* Choose Restore and confirm to apply a snapshot across all tabs. The replaced configuration becomes the newest snapshot, so a restore can itself be undone.
+* Restore checks the current permissions and settings validation rules. It cannot undo database cleanup, image conversions, deleted files or cleared RUM data.
+* Available to administrators on sites managing their own settings. Network defaults stay under network control.
 
 **Full Page Caching (new in 2.0.0)**
 * Static HTML page cache with three serving tiers — .htaccess rewrite (no PHP at all), an advanced-cache.php drop-in (PHP without WordPress), or an in-WordPress fallback where the filesystem is locked down
@@ -375,6 +389,85 @@ The Used CSS feature bundles two open-source libraries, loaded only while genera
 
 
 == Changelog ==
+
+= 2.9.1 =
+* Asset Manager now lists the homepage and public WordPress Pages by title and path. Selecting a page fills the wider URL field automatically.
+
+= 2.9.0 =
+* New Asset Manager lists classic WordPress scripts and styles, their likely source, available local sizes and dependencies.
+* Unload selected assets on one page. Required handles and protected files stay loaded.
+* Override eight JavaScript and CSS settings per path with site defaults, private previews, undo and targeted page cache clearing.
+* Open the manager from Guardian watched pages. The bundled guide covers advanced controls on pages 64 and 65.
+
+= 2.8.0 =
+* Performance Guardian checks up to eight public pages against six configurable budgets and shows the latest health summary on the dashboard.
+* Run checks manually, daily or twice daily. Compare visitor p75 with previous measurements and inspect separate HTML and asset estimates.
+* Review budget breaches, failed checks, cache anomalies and regressions. Choose sensitivity and email cooldowns or dismiss an alert until it clears.
+* Compare checks around named plugin and theme updates from the Intelligence timeline.
+* Optional HTML alerts and weekly comparison reports go to the site administrator. Pages 61 to 63 of the bundled guide cover setup and interpretation.
+
+= 2.7.1 =
+* Improved Performance Intelligence timeline contrast with a blue trend line, brighter labels, gold event markers, distinct threshold patterns and highlighted filters.
+
+= 2.7.0 =
+* The Optimisation Impact Tracker compares real visitor LCP, INP and CLS before and after new settings changes, fixes and rollbacks.
+* The 7, 28 and 90-day timeline shows settings changes, WordPress updates and cache purges alongside daily visitor metrics.
+* Admin alerts flag regressions, newly poor pages, repeated cache purges and Memcached connection problems.
+* Recommendations use visitor timings and cache evidence to guide you to the relevant settings or Find a fix.
+* The bundled user guide covers Performance Intelligence on pages 59 and 60.
+
+= 2.6.2 =
+* Find a fix keeps the review focused on the measured delay. A slow server response now points to Cache even when the page contains blocking scripts.
+* Mixed timing results prompt a recheck. Missing or malformed timing details and ties no longer create false winners.
+* Retained evidence stays visible if the scan fails. Apply site-wide checks the latest evidence again. View page remains available after applying.
+* Updated the bundled user guide on page 31.
+
+= 2.6.1 =
+* RUM → Worst offenders → Find a fix now lists evidence from real visits before the findings from the page scan.
+* New RUM beacons name the slowest part of each visit. For LCP this is server response, image discovery, image download or paint delay. For INP it is input delay, handler time or drawing. For CLS the review separates movement during loading from movement later on.
+* When the server response is the slowest part, Review settings opens the Cache tab and the review says whether page caching is on.
+* The LCP scan adds a note when the reported element is a video, a CSS background image or another element that is not an image tag.
+* Each review has a View page button. Evidence appears once visits recorded after the update arrive. Earlier samples carry no timing detail.
+
+= 2.6.0 =
+* Performance Doctor 2.0 saves up to ten named baselines per site for individual pages or groups of templates.
+* Re-scan the original URLs and compare blocking CSS, JavaScript and image markup. Failed pages are excluded from both totals.
+* Guided recommendations link to relevant controls and explain how to test changes. Template reports include comparisons.
+* The bundled user guide covers Doctor 2.0 on pages 6 to 8.
+
+= 2.5.0 =
+* Dashboard shows page and object cache status, storage, preloading and 28-day Core Web Vitals.
+* Cache inspector checks local shared copies, mobile and query variants, expiry, gzip and URL exclusions without loading the page.
+* Purge history records the latest 50 events per site, grouping related pages and omitting query strings and individual member resets.
+* The updated user guide covers the new tools on pages 57 and 58.
+
+= 2.4.3 =
+* RUM → Worst offenders now shows recent poor samples as a share of all retained samples for each URL and metric. The trend compares the last 24 hours with earlier retained data. The existing 28-day list still ranks poor samples.
+* Find a fix and Recheck inspect the current public page even when the original suggestion is enabled. Doctor looks for a unique match for the reported element, checks other possible causes and offers relevant alternatives such as Video Facade or fallback font metrics. INP reviews include retained interaction details where available.
+* Confirming a fix records the time and baseline counts for that row. Recheck compares retained samples received since the change with the baseline. History can undo the setting. A fresh scan cannot prove that a change caused an improvement.
+* Data storage: up to 100 comparison records are stored locally for up to 28 days with scheduled cleanup. Records contain a hashed path, metric, setting, time, sample ID and counts. Clear RUM data removes these records.
+
+= 2.4.2 =
+* Fixed: Find a fix works when the admin script loads twice. A signed WordPress review page handles previews and confirmed changes when the inline controls cannot load. Failed inline requests offer a link to that review.
+
+= 2.4.1 =
+* New: Find a fix in RUM → Worst offenders. Doctor checks the reported page for missing image dimensions (CLS), blocking head scripts (LCP) or images eligible for asynchronous decoding (INP).
+* Review and confirm one site-wide setting from RUM. MBR checks the page again before applying and records the previous configuration in History.
+* If no suitable change is available, the panel suggests manual checks. Existing measurements stay in the report until they age out.
+
+= 2.4.0 =
+* New: History tab with 20 local snapshots per site, changed fields and reversible settings restoration.
+* Improved: RUM and Performance Doctor estimate the 75th percentile from pooled daily distributions over 28 site calendar days. Older summaries without distributions are marked in the RUM tab.
+* Improved: aggregation uses a fixed sample ID cutoff and retries failed writes. Complete retained days are rebuilt on upgrade. Partially expired days keep their historical totals.
+* Fixed: CSS bundles are invalidated on standard settings changes as well as resets and restores. Image delivery rules are applied only after the settings update succeeds.
+
+= 2.3.3 =
+A switch for WordPress 7.2's Random Content (/random/) redirect.
+
+* New: Disable Random Content (Core tab, WordPress Features). WordPress 7.2 adds a /random/ URL, on by default, that redirects to a random published post; each visit runs a random-order query and cannot be cached. Enabling this switches it off with core's own wp_enable_random_content_redirect filter, so the rewrite rules are removed, the base field on Settings > Permalinks is hidden and the query variable is ignored. Off by default; no effect below WordPress 7.2.
+* Rewrite rules are refreshed automatically on the next page load after the setting is switched on or off — there is no need to re-save Permalinks.
+* Docs: the user guide is updated to 2.3.3, with Disable Random Content added to section 4, Core Features.
+* Updating refreshes the advanced-cache.php drop-in and clears the page cache once.
 
 = 2.3.2 =
 Optional page caching for logged-in members, like WP Rocket's User Cache.
@@ -819,6 +912,48 @@ This release prepares the plugin for the WordPress.org plugin directory and incl
 * Database optimization
 
 == Upgrade Notice ==
+
+= 2.9.1 =
+In Asset Manager, choose a published page from the dropdown or enter a custom address in the full-width URL field, then select Scan page.
+
+= 2.9.0 =
+Open Performance > Asset Manager to scan a public page. No page rules are enabled automatically. Preview changes and test the logged-out page after saving.
+
+= 2.8.0 =
+Open Performance > Guardian to choose pages and run your first check. Scheduled checks, alert emails and weekly reports are off by default.
+
+= 2.7.1 =
+Update for a clearer Performance Intelligence timeline. Existing settings and measurements are unchanged.
+
+= 2.7.0 =
+Open Performance > Intelligence to review new changes. Enable RUM for visitor comparisons. Each metric needs at least 10 readings on each side of a change.
+
+= 2.6.2 =
+Purge cached pages after updating to load the new RUM script. Find a fix checks timing evidence before suggesting a site-wide change. Existing settings and RUM history are preserved.
+
+= 2.6.1 =
+Find a fix shows where real visits lost time. Purge cached pages after updating so visitors load the new RUM script. No optimisation is switched on by the update.
+
+= 2.6.0 =
+Open Doctor and save a baseline before changing settings. Re-scan the same pages to compare results. Existing optimisations are unchanged.
+
+= 2.5.0 =
+MBR Performance now opens on Dashboard. Inspect a public URL and review the latest page cache purges. Purge history starts with 2.5.0. Existing optimisation settings are unchanged.
+
+= 2.4.3 =
+Open RUM → Worst offenders to see trends and recheck pages. Fix timestamps start with changes applied through RUM in this release. No additional optimisations are enabled on upgrade.
+
+= 2.4.2 =
+Fixes unresponsive Find a fix controls in RUM. Refresh the RUM tab after updating.
+
+= 2.4.1 =
+Find a fix offers optional site-wide changes from individual RUM rows. No optimisation is switched on by the update.
+
+= 2.4.0 =
+History starts with your next settings change. The RUM table gains a histogram column. The first aggregation can take longer while retained samples are processed.
+
+= 2.3.3 =
+Adds a Core tab switch to disable WordPress 7.2's Random Content (/random/) redirect. Off by default. Updating clears the page cache once.
 
 = 2.3.2 =
 Adds optional page caching for logged-in members: each member gets their own cached copies, never shared with anyone else. Off by default. Updating clears the page cache once and refreshes advanced-cache.php.
