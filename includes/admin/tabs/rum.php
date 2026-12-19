@@ -83,7 +83,9 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
         <div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'RUM data cleared.', 'mbr-performance' ); ?></p></div>
     <?php endif; ?>
 
-    <?php if ( isset( $_GET['rum_agg'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+    <?php if ( isset( $_GET['rum_agg'] ) && 'failed' === $_GET['rum_agg'] ) : ?>
+        <div class="notice notice-error"><p><?php esc_html_e( 'Aggregation could not finish. Check the RUM tables and database permissions, then retry.', 'mbr-performance' ); ?></p></div>
+    <?php elseif ( isset( $_GET['rum_agg'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
         <div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'Aggregation complete. Field data below is up to date.', 'mbr-performance' ); ?></p></div>
     <?php endif; ?>
 
@@ -199,7 +201,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                         <div style="flex:1;min-width:180px;border:1px solid #dcdcde;border-radius:6px;padding:12px;">
                             <div style="font-weight:600;"><?php echo esc_html( $m ); ?></div>
                             <div style="font-size:1.8em;line-height:1.2;color:<?php echo esc_attr( $enough ? $colour : '#666' ); ?>;">
-                                <?php echo esc_html( $fmt( $m, $card['p75'] ) ); ?>
+                                <?php echo esc_html( $fmt( $m, $card['p75'] ) ); echo $card['legacy'] ? ' †' : ''; ?>
                             </div>
                             <div style="height:8px;border-radius:4px;overflow:hidden;background:#eee;display:flex;margin:6px 0;">
                                 <span style="width:<?php echo esc_attr( $g_pct ); ?>%;background:#0a0;"></span>
@@ -220,7 +222,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                     <?php endforeach; ?>
                 </div>
                 <p class="description" style="margin-top:8px;">
-                    <?php esc_html_e( 'Good / needs-improvement / poor distribution shown as the bar. p75 is the 28-day weighted average of daily p75s.', 'mbr-performance' ); ?>
+                    <?php esc_html_e( 'Bars show good, needs improvement and poor samples. The 28-day p75 estimate pools daily distributions and uses the highest value in the bin containing the 75th percentile. A † means some older data contributes only its daily p75 and sample count.', 'mbr-performance' ); ?>
                 </p>
             <?php endif; ?>
         </div>
@@ -262,7 +264,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                         <tr>
                             <td><?php echo esc_html( $r['template'] ); ?></td>
                             <td><?php echo esc_html( isset( $device_label[ (int) $r['device'] ] ) ? $device_label[ (int) $r['device'] ] : '—' ); ?></td>
-                            <td style="color:<?php echo esc_attr( $enough ? $colour : '#666' ); ?>;"><?php echo esc_html( $fmt( $m, (float) $r['p75'] ) ); ?><?php echo $enough ? '' : ' *'; ?></td>
+                            <td style="color:<?php echo esc_attr( $enough ? $colour : '#666' ); ?>;"><?php echo esc_html( $fmt( $m, (float) $r['p75'] ) ); echo $r['legacy'] ? ' †' : ''; ?><?php echo $enough ? '' : ' *'; ?></td>
                             <td><?php echo esc_html( number_format_i18n( (int) $r['samples'] ) ); ?></td>
                         </tr>
                     <?php endforeach; ?>
@@ -272,35 +274,65 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
         </div>
 
         <div class="mbr-performance-section">
-            <h2><?php esc_html_e( 'Worst offenders', 'mbr-performance' ); ?></h2>
-            <p class="description"><?php esc_html_e( 'URLs with the most poor-rated samples, and the element or handler most often responsible.', 'mbr-performance' ); ?></p>
+            <h2 id="mbrpe-worst"><?php esc_html_e( 'Worst offenders', 'mbr-performance' ); ?></h2>
+            <p class="description"><?php esc_html_e( 'URLs ranked by poor samples in the retained daily lists. Here p75 covers only those poor samples. The reported element comes from the largest daily group with attribution. It may not be the cause.', 'mbr-performance' ); ?></p>
+            <p class="description"><?php esc_html_e( 'Trend uses all retained samples for this URL. It compares the last 24 hours with earlier visits, or visits since the latest fix on this row with a saved baseline. Monitoring means fewer than 10 recent samples. Still failing means more than 25% were poor. Improving means the poor rate dropped by at least 10 percentage points and is now at most 25%, with at least 10 samples in each group.', 'mbr-performance' ); ?></p>
             <?php foreach ( array( 'LCP', 'INP', 'CLS' ) as $m ) :
                 $rows = MBRPE_RUM::worst_urls( $m, 10 );
+                $trends = MBRPE_RUM_Progress::report( $m, array_column( $rows, 'url_path' ) );
                 if ( empty( $rows ) ) {
                     continue;
                 }
             ?>
                 <h3><?php echo esc_html( $m ); ?></h3>
+                <div class="mbr-rum-table">
                 <table class="wp-list-table widefat striped">
                     <thead>
                         <tr>
                             <th><?php esc_html_e( 'URL', 'mbr-performance' ); ?></th>
-                            <th><?php esc_html_e( 'p75', 'mbr-performance' ); ?></th>
+                            <th><?php esc_html_e( 'Poor p75', 'mbr-performance' ); ?></th>
                             <th><?php esc_html_e( 'Poor', 'mbr-performance' ); ?></th>
-                            <th><?php esc_html_e( 'Culprit', 'mbr-performance' ); ?></th>
+                            <th><?php esc_html_e( 'Reported element', 'mbr-performance' ); ?></th>
+                            <th><?php esc_html_e( 'Trend', 'mbr-performance' ); ?></th>
+                            <th><?php esc_html_e( 'Action', 'mbr-performance' ); ?></th>
                         </tr>
                     </thead>
                     <tbody>
-                    <?php foreach ( $rows as $r ) : ?>
+                    <?php foreach ( $rows as $index => $r ) :
+                        $panel_id = 'mbr-rum-' . $m . '-' . $index;
+                        $trend = $trends[ $r['url_path'] ];
+                        $row_nonce = wp_create_nonce( MBRPE_RUM_Fixes::row_action( $m, $r['url_path'] ) );
+                    ?>
                         <tr>
                             <td><code><?php echo esc_html( $r['url_path'] ); ?></code></td>
-                            <td><?php echo esc_html( $fmt( $m, (float) $r['p75'] ) ); ?></td>
+                            <td><?php echo esc_html( $fmt( $m, (float) $r['p75'] ) ); echo $r['legacy'] ? ' †' : ''; ?></td>
                             <td><?php echo esc_html( number_format_i18n( (int) $r['poor'] ) ); ?></td>
                             <td><?php echo '' !== $r['worst_target'] ? '<code>' . esc_html( $r['worst_target'] ) . '</code>' : '—'; ?></td>
+                            <td class="mbr-rum-progress">
+                                <strong data-state="<?php echo esc_attr( $trend['state'] ); ?>"><?php echo esc_html( $trend['label'] ); ?></strong>
+                                <span><?php echo esc_html( $trend['summary'] ); ?></span>
+                                <small><?php echo esc_html( $trend['applied'] ); ?></small>
+                            </td>
+                            <td>
+                                <a href="<?php echo esc_url( MBRPE_RUM_Fixes::review_url( $m, $r['url_path'], $row_nonce ) ); ?>"
+                                    class="button mbr-rum-scan" aria-expanded="false"
+                                    aria-controls="<?php echo esc_attr( $panel_id ); ?>"
+                                    data-metric="<?php echo esc_attr( $m ); ?>"
+                                    data-path="<?php echo esc_attr( $r['url_path'] ); ?>"
+                                    data-row="<?php echo esc_attr( $row_nonce ); ?>">
+                                    <?php echo $trend['applied'] ? esc_html__( 'Recheck', 'mbr-performance' ) : esc_html__( 'Find a fix', 'mbr-performance' ); ?>
+                                </a>
+                            </td>
+                        </tr>
+                        <tr hidden class="mbr-rum-detail">
+                            <td colspan="6">
+                                <div id="<?php echo esc_attr( $panel_id ); ?>" aria-live="polite"></div>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                </div>
             <?php endforeach; ?>
         </div>
         <?php endif; ?>
@@ -333,7 +365,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
         </a>
         &nbsp;
         <a href="<?php echo esc_url( $clear_url ); ?>" class="button button-secondary"
-           onclick="return confirm('<?php echo esc_js( __( 'Delete all collected RUM data? This cannot be undone.', 'mbr-performance' ) ); ?>');">
+           onclick="return confirm('<?php echo esc_js( __( 'Delete all RUM measurements, fix baselines and optimisation impact records? This cannot be undone.', 'mbr-performance' ) ); ?>');">
             <?php esc_html_e( 'Clear RUM data', 'mbr-performance' ); ?>
         </a>
         <p class="description" style="margin-top:8px;">

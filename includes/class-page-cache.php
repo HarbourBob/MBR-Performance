@@ -347,16 +347,21 @@ class MBRPE_Page_Cache {
 		}
 
 		$scheme = self::resolve_scheme( $config );
+		$mobile = ! empty( $config['vary_mobile'] ) && self::is_mobile( $config );
+		return self::shared_file_path( self::cache_dir(), $scheme, $host, $path, $qs_key, $mobile );
+	}
 
+	/** Build the filename from validated cache key components. */
+	public static function shared_file_path( $root, $scheme, $host, $path, $qs_key, $mobile ) {
 		$variant = 'index';
-		if ( ! empty( $config['vary_mobile'] ) && self::is_mobile( $config ) ) {
+		if ( $mobile ) {
 			$variant .= '-mobile';
 		}
 		if ( '' !== $qs_key ) {
 			$variant .= '-' . $qs_key;
 		}
 
-		return self::cache_dir() . '/' . $scheme . '/' . $host . '/' . trim( $path, '/' ) . '/' . $variant . '.html';
+		return $root . '/' . $scheme . '/' . $host . '/' . trim( $path, '/' ) . '/' . $variant . '.html';
 	}
 
 	/**
@@ -457,6 +462,11 @@ class MBRPE_Page_Cache {
 	public static function request_path() {
 		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '/';
 
+		return self::normalise_path( $request_uri );
+	}
+
+	/** Resolve a cache path without consulting the current request. */
+	public static function normalise_path( $request_uri ) {
 		// Deliberately NOT wp_parse_url(). It reads a leading "//" as a
 		// protocol-relative host, so "//evil.com/x/" parses to the path "/x/" —
 		// two different URLs collapsing onto one cache key, which is a poisoning
@@ -511,6 +521,24 @@ class MBRPE_Page_Cache {
 		return $config['trailing_slash'] ? $has_slash : ! $has_slash;
 	}
 
+	/** Exact and wildcard exclusions shared with the admin inspector. */
+	public static function path_is_excluded( $path, $config ) {
+		foreach ( (array) $config['exclude_uris'] as $rule ) {
+			$rule = trim( (string) $rule );
+			if ( '' === $rule ) {
+				continue;
+			}
+			if ( '(*)' === substr( $rule, -3 ) ) {
+				if ( 0 === strpos( $path, substr( $rule, 0, -3 ) ) ) {
+					return true;
+				}
+			} elseif ( rtrim( $path, '/' ) === rtrim( $rule, '/' ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Mirror of mbrpe_cache_query_key().
 	 *
@@ -519,6 +547,11 @@ class MBRPE_Page_Cache {
 	 */
 	public static function query_key( $config ) {
 		$raw = isset( $_SERVER['QUERY_STRING'] ) ? sanitize_text_field( wp_unslash( $_SERVER['QUERY_STRING'] ) ) : '';
+		return self::query_key_for( $raw, $config );
+	}
+
+	/** Resolve the shared query variant for the supplied query string. */
+	public static function query_key_for( $raw, $config ) {
 		if ( '' === $raw ) {
 			return '';
 		}
@@ -1272,18 +1305,8 @@ class MBRPE_Page_Cache {
 			return $this->skip( 'unsafe-path' );
 		}
 
-		foreach ( (array) $config['exclude_uris'] as $rule ) {
-			$rule = trim( (string) $rule );
-			if ( '' === $rule ) {
-				continue;
-			}
-			if ( '(*)' === substr( $rule, -3 ) ) {
-				if ( 0 === strpos( $path, substr( $rule, 0, -3 ) ) ) {
-					return $this->skip( 'excluded-uri' );
-				}
-			} elseif ( rtrim( $path, '/' ) === rtrim( $rule, '/' ) ) {
-				return $this->skip( 'excluded-uri' );
-			}
+		if ( self::path_is_excluded( $path, $config ) ) {
+			return $this->skip( 'excluded-uri' );
 		}
 
 		if ( ! empty( $_COOKIE ) ) {

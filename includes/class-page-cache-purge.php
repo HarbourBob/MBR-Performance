@@ -193,7 +193,7 @@ class MBRPE_Page_Cache_Purge {
 		if ( ! $comment ) {
 			return;
 		}
-		$this->purge_post( (int) $comment->comment_post_ID );
+		$this->purge_post( (int) $comment->comment_post_ID, 'comment' );
 	}
 
 	/**
@@ -210,7 +210,7 @@ class MBRPE_Page_Cache_Purge {
 		}
 		$link = get_term_link( (int) $term_id, $taxonomy );
 		if ( ! is_wp_error( $link ) ) {
-			self::purge_url( $link, true );
+			self::purge_url( $link, true, 'term' );
 		}
 	}
 
@@ -237,7 +237,7 @@ class MBRPE_Page_Cache_Purge {
 	public function on_user_event( $user_id ) {
 		$link = get_author_posts_url( (int) $user_id );
 		if ( $link ) {
-			self::purge_url( $link, true );
+			self::purge_url( $link, true, 'author' );
 		}
 		self::purge_front();
 	}
@@ -476,10 +476,10 @@ class MBRPE_Page_Cache_Purge {
 	 */
 	public function on_wc_stock( $product ) {
 		if ( is_object( $product ) && method_exists( $product, 'get_id' ) ) {
-			$this->purge_post( (int) $product->get_id() );
+			$this->purge_post( (int) $product->get_id(), 'stock' );
 			return;
 		}
-		$this->purge_post( (int) $product );
+		$this->purge_post( (int) $product, 'stock' );
 	}
 
 	// =====================================================================
@@ -489,10 +489,11 @@ class MBRPE_Page_Cache_Purge {
 	/**
 	 * Purge a post and everything its change could have altered.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param int    $post_id Post ID.
+	 * @param string $reason  Content, comment or stock trigger.
 	 * @return void
 	 */
-	public function purge_post( $post_id ) {
+	public function purge_post( $post_id, $reason = 'post' ) {
 		$post_id = (int) $post_id;
 		if ( ! $post_id ) {
 			return;
@@ -623,17 +624,19 @@ class MBRPE_Page_Cache_Purge {
 		 */
 		$urls = apply_filters( 'mbrpe_cache_purge_post_urls', $urls, $post_id );
 
-		$seen = array();
+		$removed = 0;
+		$seen    = array();
 		foreach ( $urls as $entry ) {
 			list( $url, $recursive ) = $entry;
 			if ( ! $url || isset( $seen[ $url ] ) ) {
 				continue;
 			}
 			$seen[ $url ] = true;
-			self::purge_url( $url, $recursive );
+			$removed += self::purge_url( $url, $recursive, 'post-related' );
 		}
 
-		self::touch_last_purge();
+		self::touch_last_purge( $reason );
+		self::record( 'related', $reason, $removed, 'publish' === $post->post_status ? $permalink : '', count( $seen ) );
 
 		/**
 		 * Fires after a post's related URLs have been purged.
@@ -656,9 +659,10 @@ class MBRPE_Page_Cache_Purge {
 	 *
 	 * @param string $url       Absolute URL.
 	 * @param bool   $recursive Also purge /page/2/, /page/3/ … beneath it.
+	 * @param string $reason    Trigger for the site history.
 	 * @return int Entries removed.
 	 */
-	public static function purge_url( $url, $recursive = false ) {
+	public static function purge_url( $url, $recursive = false, $reason = 'url' ) {
 		$dir = self::url_to_dir( $url );
 		if ( '' === $dir ) {
 			return 0;
@@ -668,6 +672,11 @@ class MBRPE_Page_Cache_Purge {
 
 		if ( $recursive ) {
 			$removed += self::purge_pagination( $dir );
+		}
+
+		if ( 'post-related' !== $reason ) {
+			self::touch_last_purge( $reason );
+			self::record( 'url', $reason, $removed, $url, 1 );
 		}
 
 		/**
@@ -691,7 +700,7 @@ class MBRPE_Page_Cache_Purge {
 	 */
 	public static function purge_generated_url( $url ) {
 		if ( is_string( $url ) && '' !== $url ) {
-			self::purge_url( $url );
+			self::purge_url( $url, false, 'generated' );
 		}
 	}
 
@@ -701,7 +710,7 @@ class MBRPE_Page_Cache_Purge {
 	 * @return int
 	 */
 	public static function purge_front() {
-		return self::purge_url( home_url( '/' ), true );
+		return self::purge_url( home_url( '/' ), true, 'front' );
 	}
 
 	/**
@@ -713,6 +722,10 @@ class MBRPE_Page_Cache_Purge {
 	public static function purge_all( $reason = 'manual' ) {
 		$root = MBRPE_Page_Cache::cache_dir();
 		if ( ! is_dir( $root ) ) {
+			if ( MBRPE_Page_Cache::is_enabled() ) {
+				self::touch_last_purge( $reason );
+				self::record( 'all', $reason, 0 );
+			}
 			return 0;
 		}
 
@@ -728,7 +741,7 @@ class MBRPE_Page_Cache_Purge {
 		}
 
 		self::touch_last_purge( $reason );
-		delete_transient( 'mbrpe_cache_stats' );
+		self::record( 'all', $reason, $removed );
 
 		/**
 		 * Fires after the whole page cache has been cleared.
@@ -740,6 +753,62 @@ class MBRPE_Page_Cache_Purge {
 		do_action( 'mbrpe_cache_purged_all', $removed, $reason );
 
 		return $removed;
+	}
+
+	/** Recent site events. Keep only known triggers and public paths, never request parameters. */
+	public static function history() {
+		$rows = get_option( 'mbrpe_purge_history', array() );
+		return is_array( $rows ) ? array_slice( $rows, 0, 50 ) : array();
+	}
+
+	public static function triggers() {
+		return array(
+			'manual' => __( 'Manual clear', 'mbr-performance' ),
+			'admin' => __( 'Cache screen', 'mbr-performance' ),
+			'toolbar' => __( 'Admin toolbar', 'mbr-performance' ),
+			'settings-saved' => __( 'Settings saved', 'mbr-performance' ),
+			'fonts-changed' => __( 'Fonts changed', 'mbr-performance' ),
+			'fonts-measured' => __( 'Font metrics updated', 'mbr-performance' ),
+			'combine-cleared' => __( 'Combined assets cleared', 'mbr-performance' ),
+			'post-edit-full' => __( 'Content change (full purge)', 'mbr-performance' ),
+			'theme-switched' => __( 'Theme switched', 'mbr-performance' ),
+			'customizer-saved' => __( 'Customiser saved', 'mbr-performance' ),
+			'menu-updated' => __( 'Menu changed', 'mbr-performance' ),
+			'widgets-updated' => __( 'Widgets changed', 'mbr-performance' ),
+			'plugin-toggled' => __( 'Plugin activated or deactivated', 'mbr-performance' ),
+			'update-installed' => __( 'Update installed', 'mbr-performance' ),
+			'site-option-changed' => __( 'Site settings changed', 'mbr-performance' ),
+			'term-deleted' => __( 'Term deleted', 'mbr-performance' ),
+			'upgrade' => __( 'MBR upgrade', 'mbr-performance' ),
+			'deactivation' => __( 'MBR deactivated', 'mbr-performance' ),
+			'term' => __( 'Term changed', 'mbr-performance' ),
+			'author' => __( 'Author updated', 'mbr-performance' ),
+			'generated' => __( 'Generated assets changed', 'mbr-performance' ),
+			'front' => __( 'Front page refresh', 'mbr-performance' ),
+			'url' => __( 'URL purge', 'mbr-performance' ),
+			'post' => __( 'Content change', 'mbr-performance' ),
+			'comment' => __( 'Comment changed', 'mbr-performance' ),
+			'stock' => __( 'Stock change', 'mbr-performance' ),
+			'other' => __( 'Other integration', 'mbr-performance' ),
+		);
+	}
+
+	private static function record( $scope, $reason, $removed, $url = '', $targets = 0 ) {
+		if ( ! $removed && ! MBRPE_Page_Cache::is_enabled() ) {
+			return;
+		}
+		$triggers = self::triggers();
+		$path     = $url ? wp_parse_url( $url, PHP_URL_PATH ) : '';
+		$rows     = self::history();
+		array_unshift( $rows, array(
+			'time'    => time(),
+			'scope'   => $scope,
+			'reason'  => is_string( $reason ) && isset( $triggers[ $reason ] ) ? $reason : 'other',
+			'removed' => (int) $removed,
+			'targets' => (int) $targets,
+			'path'    => $url ? wp_html_excerpt( $path ? $path : '/', 180, '...' ) : '',
+		) );
+		update_option( 'mbrpe_purge_history', array_slice( $rows, 0, 50 ), false );
 	}
 
 	// Named wrappers, so the recorded reason is useful in the admin tab.
@@ -927,7 +996,7 @@ class MBRPE_Page_Cache_Purge {
 			$url = esc_url_raw( wp_unslash( $_GET['url'] ) );
 			// Only ever purge URLs belonging to this site.
 			if ( 0 === strpos( $url, home_url() ) ) {
-				$count = self::purge_url( $url, true );
+				$count = self::purge_url( $url, true, 'toolbar' );
 			} else {
 				$count = 0;
 			}

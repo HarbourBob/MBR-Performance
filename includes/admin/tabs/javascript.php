@@ -295,7 +295,7 @@ $js_options = isset( $options['javascript'] ) ? $options['javascript'] : array()
                     <th scope="row"><?php esc_html_e( 'Hoist module preloads', 'mbr-performance' ); ?></th>
                     <td>
                         <label>
-                            <input type="checkbox" name="mbrpe_options[modules][preload_hoist]" value="1" <?php checked( ! empty( $mod['preload_hoist'] ) ); ?>>
+                            <input type="checkbox" id="mbrpe_preload_hoist" name="mbrpe_options[modules][preload_hoist]" value="1" <?php checked( ! empty( $mod['preload_hoist'] ) ); ?>>
                             <?php esc_html_e( 'Emit modulepreload hints in the head', 'mbr-performance' ); ?>
                         </label>
                         <p class="description">

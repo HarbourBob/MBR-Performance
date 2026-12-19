@@ -379,6 +379,9 @@ class MBRPE_Used_CSS_Mode_B {
 	 * @return bool
 	 */
 	private function should_skip() {
+		if ( MBRPE_Asset_Manager::skip_used_css() ) {
+			return true;
+		}
 		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() ) {
 			return true;
 		}

@@ -120,6 +120,9 @@ class MBRPE_Used_CSS {
 	 * Contexts where used CSS must not be served or generated.
 	 */
 	private function should_skip() {
+		if ( MBRPE_Asset_Manager::skip_used_css() ) {
+			return true;
+		}
 		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() ) {
 			return true;
 		}

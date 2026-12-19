@@ -96,7 +96,7 @@ class MBRPE_CSS_Optimizations {
      * Constructor.
      */
     private function __construct() {
-        $this->options = mbrpe()->get_options( 'css' );
+        $this->options = MBRPE_Asset_Manager::options( 'css', mbrpe()->get_options( 'css' ) );
         $this->init_optimizations();
     }
 
@@ -167,7 +167,7 @@ class MBRPE_CSS_Optimizations {
      * @return bool
      */
     private static function modeb_active() {
-        return class_exists( 'MBRPE_Used_CSS_Mode_B' ) && MBRPE_Used_CSS_Mode_B::is_enabled();
+        return ! MBRPE_Asset_Manager::skip_used_css() && class_exists( 'MBRPE_Used_CSS_Mode_B' ) && MBRPE_Used_CSS_Mode_B::is_enabled();
     }
 
     /**

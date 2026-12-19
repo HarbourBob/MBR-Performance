@@ -139,6 +139,14 @@ class MBRPE {
     private function load_dependencies() {
         // Admin functionality
         require_once MBRPE_PLUGIN_DIR . 'includes/class-admin.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-dashboard.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-impact-tracker.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-intelligence.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian-scan.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-asset-manager.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian-report.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-settings-history.php';
         
         // Core optimizations
         require_once MBRPE_PLUGIN_DIR . 'includes/class-core-optimizations.php';
@@ -167,6 +175,7 @@ class MBRPE {
         }
 
         // Performance Doctor — diagnostic advisor.
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-doctor-baselines.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-performance-doctor.php';
         
         // Font optimizations
@@ -227,6 +236,8 @@ class MBRPE {
 
         // Real User Monitoring (self-hosted Core Web Vitals).
         require_once MBRPE_PLUGIN_DIR . 'includes/class-rum.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-rum-fixes.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-rum-progress.php';
 
         // ====================================================================
         // v1.22.0 additions
@@ -292,6 +303,10 @@ class MBRPE {
         // exclusion) only took effect on the second save.
         add_action( 'add_option_mbrpe_options', array( $this, 'forget_options' ), 0 );
         add_action( 'update_option_mbrpe_options', array( $this, 'forget_options' ), 0 );
+        MBRPE_Guardian::register();
+        add_action( 'admin_post_mbrpe_assets', array( 'MBRPE_Asset_Manager', 'handle' ) );
+        add_action( 'upgrader_process_complete', array( 'MBRPE_Impact_Tracker', 'upgraded' ), 10, 2 );
+        add_action( 'update_option_mbrpe_options', array( 'MBRPE_RUM_Progress', 'prune' ), 6, 2 );
         
         // Initialize admin
         if ( is_admin() ) {
@@ -347,6 +362,14 @@ class MBRPE {
         // has just been switched off. Switching on needs nothing — the save
         // clears the cache, and that starts a pass.
         add_action( 'update_option_mbrpe_options', array( 'MBRPE_Page_Cache_Preload', 'on_options_updated' ), 23 );
+
+        // WordPress 7.2 Random Content: the /random/ rewrite rules are stored,
+        // so toggling the Core tab setting needs a rewrite flush. The flush is
+        // deferred to the next request (the redirect after saving), where the
+        // new setting is already in force when the rules are rebuilt.
+        add_action( 'add_option_mbrpe_options', array( $this, 'maybe_flag_rewrite_flush_on_add' ), 24, 2 );
+        add_action( 'update_option_mbrpe_options', array( $this, 'maybe_flag_rewrite_flush' ), 24, 2 );
+        add_action( 'init', array( $this, 'maybe_flush_rewrite_rules' ), 1000 );
         if ( is_admin() ) {
             MBRPE_Page_Cache_Dropin::register_admin_actions();
         }
@@ -808,8 +831,7 @@ class MBRPE {
         }
 
         MBRPE_Core_Optimizations::instance();
-        MBRPE_JavaScript_Optimizations::instance();
-        MBRPE_CSS_Optimizations::instance();
+        MBRPE_Asset_Manager::init();
         MBRPE_Used_CSS::instance();
         MBRPE_Used_CSS_Mode_B::instance();
         if ( class_exists( 'MBRPE_Critical_CSS' ) ) {
@@ -839,6 +861,67 @@ class MBRPE {
      */
     public function forget_options() {
         $this->options = array();
+    }
+
+    /**
+     * Flag a rewrite flush when the Random Content setting changes.
+     *
+     * Hooked to update_option_mbrpe_options. The flush itself runs on the next
+     * request (see maybe_flush_rewrite_rules()), because in this request the
+     * Core module was set up with the previous value, so its
+     * wp_enable_random_content_redirect filter is in the old state.
+     *
+     * @since 2.3.3
+     * @param mixed $old_value Previous mbrpe_options value.
+     * @param mixed $new_value New mbrpe_options value.
+     * @return void
+     */
+    public function maybe_flag_rewrite_flush( $old_value, $new_value ) {
+        $was = is_array( $old_value ) && ! empty( $old_value['core']['disable_random_content'] );
+        $now = is_array( $new_value ) && ! empty( $new_value['core']['disable_random_content'] );
+
+        if ( $was !== $now ) {
+            update_option( 'mbrpe_flush_rewrite_rules', 1, false );
+        }
+    }
+
+    /**
+     * Same as maybe_flag_rewrite_flush(), for the very first save.
+     *
+     * @since 2.3.3
+     * @param string $option Option name.
+     * @param mixed  $value  New mbrpe_options value.
+     * @return void
+     */
+    public function maybe_flag_rewrite_flush_on_add( $option, $value ) {
+        $this->maybe_flag_rewrite_flush( array(), $value );
+    }
+
+    /**
+     * Run a flagged rewrite flush.
+     *
+     * Hooked to init at 1000, after init_optimizations() (999) has registered
+     * the Core module's filters, so the rebuilt rules reflect the saved
+     * settings. A soft flush: .htaccess is left untouched.
+     *
+     * @since 2.3.3
+     * @return void
+     */
+    public function maybe_flush_rewrite_rules() {
+        if ( ! get_option( 'mbrpe_flush_rewrite_rules' ) ) {
+            return;
+        }
+
+        delete_option( 'mbrpe_flush_rewrite_rules' );
+
+        // The Core module is skipped inside page-builder editors, so make sure
+        // the filter is in place whichever request picks the flag up.
+        $core = $this->get_options( 'core' );
+        if ( ! empty( $core['disable_random_content'] ) ) {
+            add_filter( 'wp_enable_random_content_redirect', '__return_false', PHP_INT_MAX );
+        }
+
+        flush_rewrite_rules( false );
     }
     
     /**
@@ -1038,6 +1121,7 @@ class MBRPE {
             wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'mbrpe_orphan_purge' );
         }
 
+        MBRPE_Guardian::schedule();
         // Schedule the daily RUM aggregation cron.
         if ( class_exists( 'MBRPE_RUM' ) ) {
             MBRPE_RUM::schedule_cron();
@@ -1079,6 +1163,7 @@ class MBRPE {
         }
 
         // Clear scheduled events
+        MBRPE_Guardian::stop();
         wp_clear_scheduled_hook( 'mbrpe_database_cleanup' );
         wp_clear_scheduled_hook( 'mbrpe_orphan_purge' );
         wp_clear_scheduled_hook( 'mbrpe_third_party_refresh' );

@@ -123,7 +123,12 @@ class MBRPE_Core_Optimizations {
         if ( $this->get_option( 'disable_ai_support' ) ) {
             $this->disable_ai_support();
         }
-        
+
+        // WordPress 7.2 Random Content (/random/ redirect)
+        if ( $this->get_option( 'disable_random_content' ) ) {
+            $this->disable_random_content();
+        }
+
         // Third-Party Scripts
         if ( $this->get_option( 'disable_google_maps' ) ) {
             add_action( 'wp_enqueue_scripts', array( $this, 'disable_google_maps' ), 99 );
@@ -391,6 +396,27 @@ class MBRPE_Core_Optimizations {
     private function disable_ai_support() {
         add_filter( 'wp_supports_ai', '__return_false', PHP_INT_MAX );
         add_filter( 'wp_ai_client_prevent_prompt', '__return_true', PHP_INT_MAX );
+    }
+
+    /**
+     * Disable WordPress 7.2's Random Content feature.
+     *
+     * WordPress 7.2 serves a /random/ URL (on by default) that redirects to a
+     * random published post. Core's own kill switch is the
+     * wp_enable_random_content_redirect filter: returning false stops core
+     * generating the rewrite rules, hides the base field on the Permalinks
+     * screen and ignores the query variable. Registered at PHP_INT_MAX so a
+     * theme or plugin can't quietly switch it back on.
+     *
+     * Because the rules live in the stored rewrite_rules option, they are
+     * refreshed when this setting changes — see
+     * MBRPE::maybe_flag_rewrite_flush(). Harmless on WordPress
+     * < 7.2, where the filter simply doesn't exist.
+     *
+     * @since 2.3.3
+     */
+    private function disable_random_content() {
+        add_filter( 'wp_enable_random_content_redirect', '__return_false', PHP_INT_MAX );
     }
 
     /**

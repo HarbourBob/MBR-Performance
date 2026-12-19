@@ -27,7 +27,7 @@ class MBRPE_Admin {
      *
      * @var string
      */
-    private $current_tab = 'core';
+    private $current_tab = 'dashboard';
 
     /**
      * Get instance
@@ -193,9 +193,66 @@ class MBRPE_Admin {
     }
 
     /**
-     * Register settings
+     * Only change files, caches and schedules once validation and persistence succeed.
      */
+    public function after_settings_change( $old, $new ) {
+        if ( ( $old['webp'] ?? array() ) != ( $new['webp'] ?? array() ) ) {
+            $this->sync_image_rules( $new['webp'] ?? array() );
+        }
+        // Flush cached dimensions when the user re-saves settings — handy if
+        // they've replaced files and need the filter to re-measure.
+        if ( ! empty( $new['image_dimensions']['add_missing_dimensions'] ) ) {
+            $this->flush_image_dimension_transients();
+        }
+
+        // Defensive: if the user has just enabled scheduled cleanup and the weekly
+        // cron is not registered (e.g. site missed the activation hook, or the
+        // event was cleared by another plugin), re-schedule it now.
+        if ( ! empty( $new['woocommerce']['enable_scheduled_cleanup'] ) && ! wp_next_scheduled( 'mbrpe_database_cleanup' ) ) {
+            wp_schedule_event( time() + HOUR_IN_SECONDS, 'weekly', 'mbrpe_database_cleanup' );
+        }
+
+        // Settings may change which stylesheets combine and how; drop any
+        // cached bundles so the next front-end request rebuilds them cleanly.
+        if ( class_exists( 'MBRPE_CSS_Optimizations' ) ) {
+            MBRPE_CSS_Optimizations::purge_combine_cache();
+            if ( class_exists( 'MBRPE_Used_CSS' ) ) {
+                MBRPE_Used_CSS::purge_all();
+            }
+            // Mode B's safelist and exclusion lists change which selectors and
+            // which sheets survive, so its per-template cache has to go too —
+            // otherwise a user who adds a safelist entry to fix a broken page
+            // would see no change and reasonably conclude the setting does not
+            // work.
+            if ( class_exists( 'MBRPE_Used_CSS_Mode_B' ) ) {
+                MBRPE_Used_CSS_Mode_B::purge_all();
+            }
+        }
+    }
+
+    private function sync_image_rules( $sanitized ) {
+        // Write or remove .htaccess rules based on the setting.
+        if ( ! empty( $sanitized['htaccess_rules'] ) ) {
+            MBRPE_WebP_Converter::add_htaccess_rules();
+        } else {
+            MBRPE_WebP_Converter::remove_htaccess_rules();
+        }
+
+        // AVIF .htaccess rules — only when both AVIF and the WebP htaccess
+        // toggle are on, since they share the same delivery pattern.
+        if ( class_exists( 'MBRPE_AVIF_Converter' ) ) {
+            if ( ! empty( $sanitized['avif_enabled'] ) && ! empty( $sanitized['htaccess_rules'] ) ) {
+                MBRPE_AVIF_Converter::add_htaccess_rules();
+            } else {
+                MBRPE_AVIF_Converter::remove_htaccess_rules();
+            }
+        }
+    }
+
     public function register_settings() {
+        MBRPE_Settings_History::register();
+        // Drop stale bundles before the page-cache handler purges pages at priority 20.
+        add_action( 'update_option_mbrpe_options', array( $this, 'after_settings_change' ), 15, 2 );
         register_setting(
             'mbrpe_options',
             'mbrpe_options',
@@ -524,6 +581,7 @@ class MBRPE_Admin {
             'minify_html',
             'disable_woocommerce_scripts',
             'disable_ai_support',
+            'disable_random_content',
         );
         
         foreach ( $boolean_fields as $field ) {
@@ -952,23 +1010,6 @@ class MBRPE_Admin {
             ? max( 1, min( 100, absint( $options['avif_quality'] ) ) )
             : 60;
 
-        // Write or remove .htaccess rules based on the setting.
-        if ( $sanitized['htaccess_rules'] ) {
-            MBRPE_WebP_Converter::add_htaccess_rules();
-        } else {
-            MBRPE_WebP_Converter::remove_htaccess_rules();
-        }
-
-        // AVIF .htaccess rules — only when both AVIF and the WebP htaccess
-        // toggle are on, since they share the same delivery pattern.
-        if ( class_exists( 'MBRPE_AVIF_Converter' ) ) {
-            if ( $sanitized['avif_enabled'] && $sanitized['htaccess_rules'] ) {
-                MBRPE_AVIF_Converter::add_htaccess_rules();
-            } else {
-                MBRPE_AVIF_Converter::remove_htaccess_rules();
-            }
-        }
-
         return $sanitized;
     }
 
@@ -1003,12 +1044,6 @@ class MBRPE_Admin {
             $raw_max = $max_default;
         }
         $sanitized['max_dimension'] = max( $min_allowed, min( $max_allowed, $raw_max ) );
-
-        // Flush cached dimensions when the user re-saves settings — handy if
-        // they've replaced files and need the filter to re-measure.
-        if ( ! empty( $sanitized['add_missing_dimensions'] ) ) {
-            $this->flush_image_dimension_transients();
-        }
 
         return $sanitized;
     }
@@ -1078,6 +1113,20 @@ class MBRPE_Admin {
                     'version'  => MBRPE_VERSION,
                 ),
                 'i18n' => array(
+                    'openReview'  => __( 'Open full review', 'mbr-performance' ),
+                    'recheck'     => __( 'Recheck', 'mbr-performance' ),
+                    'findFix'     => __( 'Find a fix', 'mbr-performance' ),
+                    'closeFix'    => __( 'Close', 'mbr-performance' ),
+                    'scanningFix' => __( 'Checking this page for an applicable fix…', 'mbr-performance' ),
+                    'applyingFix' => __( 'Rechecking the page and applying the setting…', 'mbr-performance' ),
+                    'applyFix'    => __( 'Apply site-wide', 'mbr-performance' ),
+                    'fixScope'    => __( 'This changes one setting across the whole site and clears cached pages. You can undo it in History. Continue?', 'mbr-performance' ),
+                    'fixHistory'  => __( 'Open History to undo', 'mbr-performance' ),
+                    'reviewFix'   => __( 'Review settings', 'mbr-performance' ),
+                    'fixField'    => __( 'From real visits', 'mbr-performance' ),
+                    'fixScan'     => __( 'From the page scan', 'mbr-performance' ),
+                    'viewPage'    => __( 'View page', 'mbr-performance' ),
+                    'fixError'    => __( 'No confirmation received. Refresh RUM and check History before trying again.', 'mbr-performance' ),
                     'saveSuccess' => __( 'Settings saved successfully.', 'mbr-performance' ),
                     'saveError' => __( 'Error saving settings. Please try again.', 'mbr-performance' ),
                     'confirmReset' => __( 'Are you sure you want to reset all settings to defaults?', 'mbr-performance' ),
@@ -1088,7 +1137,7 @@ class MBRPE_Admin {
         // Orphaned Media tab — load its dedicated JS only on that tab.
         // Both the new slug (v1.11.0+) and the legacy v1.10.0 slug are
         // accepted so any bookmarked URLs continue to work.
-        $current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : 'core';
+        $current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : 'dashboard';
         if ( in_array( $current_tab, array( 'orphaned-media', 'orphaned-images' ), true ) ) {
             wp_enqueue_script(
                 'mbr-performance-orphaned-media',
@@ -1137,7 +1186,7 @@ class MBRPE_Admin {
 
     public function render_settings_page() {
         // Get current tab
-        $this->current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( $_GET['tab'] ) : 'core';
+        $this->current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( $_GET['tab'] ) : 'dashboard';
         
         // Get options
         $options = mbrpe()->get_options();
@@ -1174,15 +1223,56 @@ class MBRPE_Admin {
             <?php $this->render_doctor_nudge(); ?>
 
             <?php $this->render_tabs(); ?>
+            <?php if ( 'rum' === $this->current_tab && isset( $_GET['rum_scan'] ) ) :
+                MBRPE_RUM_Fixes::render_review();
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'rum' === $this->current_tab && isset( $_GET['rum_fix'] ) ) : ?>
+                <div class="notice notice-info"><p>
+                    <?php echo 'saved' === $_GET['rum_fix']
+                        ? esc_html__( 'RUM setting enabled site-wide. Check the page and compare new visits over time.', 'mbr-performance' )
+                        : esc_html__( 'Setting saved with a warning. Check History and the Cache tab.', 'mbr-performance' ); ?>
+                    <a href="?page=mbr-performance&amp;tab=history"><?php esc_html_e( 'Open History', 'mbr-performance' ); ?></a>
+                </p></div>
+            <?php endif; ?>
+            <?php if ( 'doctor' === $this->current_tab ) :
+                $this->render_doctor_tab( $options );
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'assets' === $this->current_tab ) :
+                MBRPE_Asset_Manager::render();
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'guardian' === $this->current_tab ) :
+                MBRPE_Guardian::render();
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'intelligence' === $this->current_tab ) :
+                MBRPE_Intelligence::render();
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'dashboard' === $this->current_tab ) :
+                MBRPE_Dashboard::render();
+                echo '</div>';
+                return;
+            endif; ?>
+            <?php if ( 'history' === $this->current_tab ) :
+                MBRPE_Settings_History::render();
+                echo '</div>';
+                return;
+            endif; ?>
             
             <form method="post" action="options.php" class="mbr-performance-form">
                 <?php
                 settings_fields( 'mbrpe_options' );
                 
                 switch ( $this->current_tab ) {
-                    case 'doctor':
-                        $this->render_doctor_tab( $options );
-                        break;
+
                     case 'cache':
                         $this->render_cache_tab( $options );
                         break;
@@ -1294,7 +1384,11 @@ class MBRPE_Admin {
      */
     public static function get_tab_labels() {
         return array(
+            'dashboard' => __( 'Dashboard', 'mbr-performance' ),
+            'intelligence' => __( 'Intelligence', 'mbr-performance' ),
+            'guardian' => __( 'Guardian', 'mbr-performance' ),
             'doctor' => __( 'Doctor', 'mbr-performance' ),
+            'assets' => __( 'Asset Manager', 'mbr-performance' ),
             'cache' => __( 'Cache', 'mbr-performance' ),
             'core' => __( 'Core Features', 'mbr-performance' ),
             'javascript' => __( 'JavaScript', 'mbr-performance' ),
@@ -1306,6 +1400,7 @@ class MBRPE_Admin {
             'webp' => __( 'WebP / AVIF', 'mbr-performance' ),
             'server-headers' => __( 'Server', 'mbr-performance' ),
             'diagnostics' => __( 'Diagnostics', 'mbr-performance' ),
+            'history' => __( 'History', 'mbr-performance' ),
             'rum' => __( 'RUM', 'mbr-performance' ),
             'orphaned-media' => __( 'Orphaned Media', 'mbr-performance' ),
             'woocommerce' => __( 'WooCommerce', 'mbr-performance' ),
@@ -1495,13 +1590,6 @@ class MBRPE_Admin {
 
         // Action Scheduler retention (days)
         $sanitized['action_scheduler_retention'] = isset( $options['action_scheduler_retention'] ) ? absint( $options['action_scheduler_retention'] ) : 0;
-
-        // Defensive: if the user has just enabled scheduled cleanup and the weekly
-        // cron is not registered (e.g. site missed the activation hook, or the
-        // event was cleared by another plugin), re-schedule it now.
-        if ( $sanitized['enable_scheduled_cleanup'] && ! wp_next_scheduled( 'mbrpe_database_cleanup' ) ) {
-            wp_schedule_event( time() + HOUR_IN_SECONDS, 'weekly', 'mbrpe_database_cleanup' );
-        }
 
         return $sanitized;
     }
@@ -1810,30 +1898,6 @@ class MBRPE_Admin {
         // Sanitize and save
         $sanitized = $this->sanitize_options( $options );
         mbrpe()->update_options( $sanitized );
-
-        // Settings may change which stylesheets combine and how; drop any
-        // cached bundles so the next front-end request rebuilds them cleanly.
-        if ( class_exists( 'MBRPE_CSS_Optimizations' ) ) {
-            MBRPE_CSS_Optimizations::purge_combine_cache();
-            if ( class_exists( 'MBRPE_Used_CSS' ) ) {
-                MBRPE_Used_CSS::purge_all();
-            }
-            // Mode B's safelist and exclusion lists change which selectors and
-            // which sheets survive, so its per-template cache has to go too —
-            // otherwise a user who adds a safelist entry to fix a broken page
-            // would see no change and reasonably conclude the setting does not
-            // work.
-            if ( class_exists( 'MBRPE_Used_CSS_Mode_B' ) ) {
-                MBRPE_Used_CSS_Mode_B::purge_all();
-            }
-        }
-
-        // Pages already in the page cache were built with the old settings
-        // and may link to combined or minified files that were just deleted,
-        // so they have to be rebuilt too.
-        if ( class_exists( 'MBRPE_Page_Cache_Purge' ) ) {
-            MBRPE_Page_Cache_Purge::purge_all( 'settings-saved' );
-        }
 
         wp_send_json_success( array( 'message' => __( 'Settings saved successfully.', 'mbr-performance' ) ) );
     }
@@ -2466,29 +2530,16 @@ class MBRPE_Admin {
             wp_send_json_error( array( 'message' => __( 'Insufficient permissions.', 'mbr-performance' ) ) );
         }
 
+        if ( ! MBRPE_Settings_History::allowed() ) {
+            wp_send_json_error( array( 'message' => __( 'Site settings are managed by the network.', 'mbr-performance' ) ) );
+        }
         $defaults = mbrpe()->default_options();
 
         // update_options() both persists to the DB (via update_option, which
         // runs the registered sanitiser) and refreshes the in-memory cache.
-        mbrpe()->update_options( $defaults );
-
-        // Drop any cached combined-CSS bundles built under the old settings.
-        if ( class_exists( 'MBRPE_CSS_Optimizations' ) ) {
-            MBRPE_CSS_Optimizations::purge_combine_cache();
-            if ( class_exists( 'MBRPE_Used_CSS' ) ) {
-                MBRPE_Used_CSS::purge_all();
-            }
-            if ( class_exists( 'MBRPE_Used_CSS_Mode_B' ) ) {
-                MBRPE_Used_CSS_Mode_B::purge_all();
-            }
-        }
-
-        // Pages already in the page cache were built with the old settings
-        // and may link to combined or minified files that were just deleted,
-        // so they have to be rebuilt too.
-        if ( class_exists( 'MBRPE_Page_Cache_Purge' ) ) {
-            MBRPE_Page_Cache_Purge::purge_all( 'settings-reset' );
-        }
+        MBRPE_Impact_Tracker::with_source( 'reset', static function () use ( $defaults ) {
+            mbrpe()->update_options( $defaults );
+        } );
 
         wp_send_json_success( array( 'message' => __( 'Settings reset to defaults.', 'mbr-performance' ) ) );
     }

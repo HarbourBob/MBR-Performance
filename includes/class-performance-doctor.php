@@ -47,6 +47,7 @@ class MBRPE_Performance_Doctor {
 	}
 
 	private function __construct() {
+		add_action( 'wp_ajax_mbrpe_doctor_baseline', array( 'MBRPE_Doctor_Baselines', 'ajax_manage' ) );
 		add_action( 'wp_ajax_mbrpe_run_doctor', array( $this, 'ajax_run' ) );
 		add_action( 'wp_ajax_mbrpe_run_doctor_site', array( $this, 'ajax_run_site' ) );
 	}
@@ -59,7 +60,26 @@ class MBRPE_Performance_Doctor {
 	 * @return bool
 	 */
 	private function same_origin( $url ) {
-		return ( 0 === strpos( $url, home_url() ) || 0 === strpos( $url, site_url() ) );
+		if ( ! is_string( $url ) || strlen( $url ) > 2048 || preg_match( '/[\x00-\x20\x7f\\\\]/', $url ) ) {
+			return false;
+		}
+		$p = wp_parse_url( $url );
+		if ( empty( $p['scheme'] ) || empty( $p['host'] ) || isset( $p['user'] ) || isset( $p['pass'] ) || isset( $p['fragment'] ) ) {
+			return false;
+		}
+		$path = rawurldecode( $p['path'] ?? '/' );
+		if ( preg_match( '#(?:^|/)\.{1,2}(?:/|$)|[\x00-\x1f\x7f\\\\]#', $path ) ) {
+			return false;
+		}
+		foreach ( array( home_url(), site_url() ) as $base ) {
+			$b = wp_parse_url( $base );
+			$prefix = rtrim( rawurldecode( $b['path'] ?? '/' ), '/' ) . '/';
+			if ( strtolower( $p['scheme'] ) === $b['scheme'] && strtolower( $p['host'] ) === strtolower( $b['host'] )
+				&& ( $p['port'] ?? null ) === ( $b['port'] ?? null ) && 0 === strpos( $path . '/', $prefix ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -72,23 +92,26 @@ class MBRPE_Performance_Doctor {
 			wp_send_json_error( array( 'message' => __( 'Insufficient permissions.', 'mbr-performance' ) ) );
 		}
 
-		$url = isset( $_POST['url'] ) ? esc_url_raw( wp_unslash( $_POST['url'] ) ) : home_url( '/' );
-		if ( '' === $url ) {
-			$url = home_url( '/' );
+		if ( isset( $_POST['baseline'] ) ) {
+			$id = is_string( $_POST['baseline'] ) ? sanitize_key( wp_unslash( $_POST['baseline'] ) ) : '';
+			$before = MBRPE_Doctor_Baselines::all()[ $id ] ?? null;
+			if ( ! $before ) {
+				wp_send_json_error( array( 'message' => __( 'This baseline is no longer available. Reload Doctor.', 'mbr-performance' ) ) );
+			}
+			// Use the original URLs, even when the latest post or sample product has changed.
+			$result = $before['site'] ? $this->run_site( $before['pages'] ) : $this->run( $before['pages'][0]['url'] );
+		} else {
+			$before = null;
+			if ( isset( $_POST['url'] ) && ! is_string( $_POST['url'] ) ) {
+				wp_send_json_error( array( 'message' => __( 'Enter a public URL on this site.', 'mbr-performance' ) ) );
+			}
+			$url = isset( $_POST['url'] ) ? trim( wp_unslash( $_POST['url'] ) ) : '';
+			$result = $this->run( '' === $url ? home_url( '/' ) : $url );
 		}
-
-		// Only ever analyse this site's own front end.
-		if ( ! $this->same_origin( $url ) ) {
-			$url = home_url( '/' );
-		}
-
-		$result = $this->run( $url );
-
 		if ( empty( $result['ok'] ) ) {
 			wp_send_json_error( array( 'message' => $result['message'] ) );
 		}
-
-		wp_send_json_success( $result );
+		wp_send_json_success( MBRPE_Doctor_Baselines::prepare( $result, $before ) );
 	}
 
 	/**
@@ -104,21 +127,22 @@ class MBRPE_Performance_Doctor {
 		// Caller may supply URLs; otherwise we auto-discover key templates.
 		$templates = array();
 		if ( ! empty( $_POST['urls'] ) && is_array( $_POST['urls'] ) ) {
+			if ( count( $_POST['urls'] ) > 10 ) {
+				wp_send_json_error( array( 'message' => __( 'Scan up to ten URLs at a time.', 'mbr-performance' ) ) );
+			}
 			foreach ( wp_unslash( $_POST['urls'] ) as $raw ) {
-				$u = esc_url_raw( $raw );
-				if ( '' !== $u && $this->same_origin( $u ) ) {
-					$templates[] = array(
-						'label' => $this->label_for_url( $u ),
-						'url'   => $u,
-					);
+				$u = is_string( $raw ) ? trim( $raw ) : '';
+				if ( ! $this->same_origin( $u ) ) {
+					wp_send_json_error( array( 'message' => __( 'Each template must have a public URL on this site.', 'mbr-performance' ) ) );
 				}
+				$templates[] = array( 'label' => $this->label_for_url( $u ), 'url' => $u );
 			}
 		}
 		if ( empty( $templates ) ) {
 			$templates = $this->default_templates();
 		}
 
-		wp_send_json_success( $this->run_site( $templates ) );
+		wp_send_json_success( MBRPE_Doctor_Baselines::prepare( $this->run_site( $templates ) ) );
 	}
 
 	/**
@@ -297,6 +321,7 @@ class MBRPE_Performance_Doctor {
 						'detail'  => $rec['detail'],
 						'tab'     => isset( $rec['tab'] ) ? $rec['tab'] : '',
 						'warning' => isset( $rec['warning'] ) ? $rec['warning'] : '',
+						'guide'   => $rec['guide'] ?? null,
 						'labels'  => array(),
 					);
 				}
@@ -314,7 +339,7 @@ class MBRPE_Performance_Doctor {
 			$coverage      = count( $g['labels'] );
 			$g['coverage'] = $coverage;
 			$g['total']    = $total;
-			$g['scope']    = ( $total > 0 && $coverage >= $total ) ? 'site-wide' : 'partial';
+			$g['scope']    = ( $total === count( $results ) && $coverage >= $total ) ? 'site-wide' : 'partial';
 			$site_recs[]   = $g;
 		}
 
@@ -378,6 +403,9 @@ class MBRPE_Performance_Doctor {
 	 * @return array Structured result.
 	 */
 	public function run( $url, $include_field = true ) {
+		if ( ! $this->same_origin( $url ) ) {
+			return array( 'ok' => false, 'message' => __( 'Use a public URL on this site without credentials or a fragment.', 'mbr-performance' ) );
+		}
 		$html = $this->capture( $url );
 		if ( is_wp_error( $html ) ) {
 			return array(
@@ -433,7 +461,7 @@ class MBRPE_Performance_Doctor {
 			$bust,
 			array(
 				'timeout'     => 20,
-				'redirection' => 2,
+				'redirection' => 0,
 				'user-agent'  => 'MBR Performance Doctor',
 			)
 		);
@@ -443,7 +471,14 @@ class MBRPE_Performance_Doctor {
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
-		if ( $code < 200 || $code >= 400 ) {
+		if ( $code >= 300 && $code < 400 ) {
+			return new WP_Error( 'mbrpe_doctor_redirect', __( 'This page redirects. Scan its final public address, including the correct trailing slash.', 'mbr-performance' ) );
+		}
+		$type = wp_remote_retrieve_header( $response, 'content-type' );
+		if ( $code === 200 && $type && ! preg_match( '~^(?:text/html|application/xhtml\+xml)\b~i', $type ) ) {
+			return new WP_Error( 'mbrpe_doctor_type', __( 'The URL did not return an HTML page.', 'mbr-performance' ) );
+		}
+		if ( 200 !== $code ) {
 			return new WP_Error(
 				'mbrpe_doctor_http',
 				/* translators: %d: HTTP status code */
@@ -457,6 +492,199 @@ class MBRPE_Performance_Doctor {
 		}
 
 		return $body;
+	}
+
+	/**
+	 * Check for an opportunity the corresponding MBR frontend filter can use.
+	 * No redirects, visitor cookies, third-party fetches or site-wide RUM data.
+	 */
+	public function rum_finding( $url, $metric, $culprit = '' ) {
+		if ( ! class_exists( 'DOMDocument' ) || ! class_exists( 'DOMXPath' ) ) {
+			return new WP_Error( 'mbrpe_dom', __( 'Page analysis needs the PHP DOM extension.', 'mbr-performance' ) );
+		}
+		$response = wp_safe_remote_get(
+			add_query_arg( 'mbrpe_doctor', time(), $url ),
+			array(
+				'timeout'             => 15,
+				'redirection'         => 0,
+				'limit_response_size' => 4194304,
+				'user-agent'          => 'MBR Performance Doctor',
+			)
+		);
+		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response )
+			|| false === stripos( (string) wp_remote_retrieve_header( $response, 'content-type' ), 'text/html' )
+			|| ! trim( wp_remote_retrieve_body( $response ) ) || strlen( wp_remote_retrieve_body( $response ) ) >= 4194304 ) {
+			return new WP_Error( 'mbrpe_scan', __( 'Doctor could not read this public page. Check for redirects, oversized HTML or blocked loopback requests.', 'mbr-performance' ) );
+		}
+
+		$xpath = $this->build_xpath( wp_remote_retrieve_body( $response ) );
+		$settings = get_option( 'mbrpe_options', array() );
+		$notes = array();
+		$fixes = array();
+		$target = $this->reported_element( $xpath, $culprit );
+		if ( $target ) {
+			$tag = strtolower( $target->nodeName );
+			$notes[] = sprintf( __( 'The reported target “%1$s” matches a %2$s element in this scan.', 'mbr-performance' ), $culprit, $tag );
+			if ( 'LCP' === $metric && 'img' === $tag ) {
+				if ( 'lazy' === strtolower( $target->getAttribute( 'loading' ) ) || $target->hasAttribute( 'data-src' ) ) {
+					$notes[] = __( 'This image appears to load lazily. Exclude it from lazy loading in the theme or image plugin, then check the page again.', 'mbr-performance' );
+				}
+				if ( 'high' !== strtolower( $target->getAttribute( 'fetchpriority' ) ) ) {
+					$notes[] = __( 'The target lacks high fetch priority. If it is the main visible image, set fetchpriority="high" on that image only.', 'mbr-performance' );
+				}
+			}
+			if ( 'LCP' === $metric && 'img' !== $tag ) {
+				if ( 'video' === $tag ) {
+					$notes[] = $target->getAttribute( 'poster' )
+						? __( 'The target is a video with a poster. Check whether the poster or the first frame was the largest visible content. Keep the poster small and avoid lazy loading it.', 'mbr-performance' )
+						: __( 'The target is a video without a poster image. Add a small poster so something paints before the video loads.', 'mbr-performance' );
+				} elseif ( preg_match( '/background(?:-image)?\s*:[^;]*url\(/i', $target->getAttribute( 'style' ) ) ) {
+					$notes[] = __( 'The target has a CSS background image. Check when its download starts. If discovery is late, consider an image tag or preload this file.', 'mbr-performance' );
+				} else {
+					$notes[] = __( 'The target is not an image tag. If it shows text, check font loading and blocking styles. If it shows a background image from a stylesheet, that image is found late.', 'mbr-performance' );
+				}
+			}
+			if ( 'CLS' === $metric ) {
+				$above = $xpath->query( 'preceding-sibling::*[1]', $target )->item( 0 );
+				if ( $above ) {
+					$notes[] = sprintf( __( 'Check the %s immediately above it for late resizing. A shifted element can be the victim of a change elsewhere.', 'mbr-performance' ), $above->nodeName );
+				}
+			}
+			if ( 'INP' === $metric ) {
+				$notes[] = $target->hasAttribute( 'onclick' )
+					? __( 'This control has an inline click handler. Profile that handler and the work it starts.', 'mbr-performance' )
+					: __( 'Profile listeners on this element and its ancestors while repeating the interaction. Delegated listeners are invisible in static HTML.', 'mbr-performance' );
+			}
+		} elseif ( '' !== $culprit ) {
+			$notes[] = sprintf( __( 'Could not uniquely match “%s” in the current public HTML. Check mobile layouts and content inserted by JavaScript.', 'mbr-performance' ), $culprit );
+		} else {
+			$notes[] = __( 'No attributed element was retained for this row. The checks below cover the page.', 'mbr-performance' );
+		}
+
+		$blocking = 0;
+		$eligible = '';
+		foreach ( $xpath->query( '//head/script[@src and not(@defer) and not(@async)]' ) as $script ) {
+			$id = $script->getAttribute( 'id' );
+			$src = trim( $script->getAttribute( 'src' ) );
+			$type = strtolower( trim( $script->getAttribute( 'type' ) ) );
+			if ( '' === $src || ! in_array( $type, array( '', 'text/javascript', 'application/javascript' ), true ) ) {
+				continue;
+			}
+			++$blocking;
+			if ( '-js' === substr( $id, -3 ) && false === stripos( $id, 'jquery' )
+				&& MBRPE_JavaScript_Optimizations::eligible_for_defer( substr( $id, 0, -3 ), $src, $settings['javascript'] ?? array() ) ) {
+				$eligible = $id;
+			}
+		}
+		$decode = 0;
+		$missing = 0;
+		$local = 0;
+		$lazy = 0;
+		foreach ( $xpath->query( '//body//img[@src or @data-src]' ) as $img ) {
+			if ( '1' === $img->getAttribute( 'width' ) && '1' === $img->getAttribute( 'height' ) ) {
+				continue;
+			}
+			if ( ! $img->getAttribute( 'width' ) || ! $img->getAttribute( 'height' ) ) {
+				++$missing;
+				$src = $img->getAttribute( 'data-src' ) ?: $img->getAttribute( 'src' );
+				$host = wp_parse_url( $src, PHP_URL_HOST );
+				if ( ( ! $host || $host === wp_parse_url( home_url(), PHP_URL_HOST ) )
+					&& preg_match( '/\.(?:jpe?g|png|gif|webp|avif)$/i', (string) wp_parse_url( $src, PHP_URL_PATH ) ) ) {
+					++$local;
+				}
+			}
+			if ( ! $img->hasAttribute( 'decoding' ) && 'high' !== strtolower( $img->getAttribute( 'fetchpriority' ) ) ) {
+				++$decode;
+			}
+			if ( 'lazy' === strtolower( $img->getAttribute( 'loading' ) ) && 'high' === strtolower( $img->getAttribute( 'fetchpriority' ) ) ) {
+				++$lazy;
+			}
+		}
+		$videos = 0;
+		$unsized = 0;
+		foreach ( $xpath->query( '//iframe[@src]' ) as $frame ) {
+			$src = $frame->getAttribute( 'src' );
+			$no_size = ! $frame->getAttribute( 'width' ) || ! $frame->getAttribute( 'height' );
+			if ( $no_size ) {
+				++$unsized;
+			}
+			if ( ( 'CLS' !== $metric || $no_size ) && preg_match( '~^(?:https?:)?//(?:(?:www\.)?youtube(?:-nocookie)?\.com/embed/[\w-]{6,}|player\.vimeo\.com/video/\d+)~i', $src ) ) {
+				++$videos;
+			}
+		}
+		if ( 'CLS' === $metric ) {
+			$notes[] = sprintf( __( 'Missing width or height in the HTML — %1$d images and %2$d frames. Check whether CSS already reserves their space.', 'mbr-performance' ), $missing, $unsized );
+			if ( $local ) {
+				$fixes['dimensions'] = __( 'Add missing image dimensions to reserve space for supported local images.', 'mbr-performance' );
+				if ( ! empty( $settings['image_dimensions']['add_missing_dimensions'] ) ) {
+					$notes[] = __( 'Local images still lack dimensions with the setting on. Check builder output and image file access or set the aspect ratio in the template.', 'mbr-performance' );
+				}
+			}
+			if ( ! empty( $settings['fonts']['self_host_google_fonts'] ) && MBRPE_Font_Fallback::local_families()
+				&& ! empty( $settings['fonts']['fallback_rewrite'] ) && $xpath->query( '//link[@as="font"] | //style[contains(., "@font-face")]' )->length ) {
+				$fixes['fonts'] = __( 'The page references web fonts and MBR has local families. Enable fallback font metrics to reduce movement during font swaps. Check typography afterwards.', 'mbr-performance' );
+			}
+		} elseif ( 'LCP' === $metric ) {
+			$styles = $xpath->query( '//head/link[@rel="stylesheet" and not(@media="print")]' )->length;
+			$notes[] = sprintf( __( 'Head scripts without async or defer — %1$d. Potentially blocking stylesheets — %2$d. High-priority images marked lazy — %3$d.', 'mbr-performance' ), $blocking, $styles, $lazy );
+			if ( $eligible ) {
+				$fixes['defer'] = sprintf( __( 'Enable Defer JavaScript. Doctor found the blocking script “%s”. Test menus, forms and checkout because script order can change.', 'mbr-performance' ), $eligible );
+			}
+			if ( $styles ) {
+				$notes[] = __( 'Review the CSS tab and check which stylesheets are needed above the fold before deferring styles.', 'mbr-performance' );
+			}
+		} else {
+			$notes[] = sprintf( __( 'Potentially blocking head scripts — %1$d. Images without decoding hints — %2$d. Neither count measures handler duration.', 'mbr-performance' ), $blocking, $decode );
+			if ( $decode >= 3 ) {
+				$fixes['decode'] = __( 'Enable asynchronous decoding for eligible images. This may reduce work competing with interactions but cannot repair a slow handler.', 'mbr-performance' );
+			}
+		}
+		if ( $videos ) {
+			$fixes['video'] = __( 'Enable Video Facade for eligible YouTube and Vimeo embeds. A 16:9 preview reserves space and the player loads on click. Check autoplay, consent and third-party thumbnail requests.', 'mbr-performance' );
+		}
+		return array( 'notes' => $notes, 'fixes' => $fixes );
+	}
+
+	/** Match only a unique final tag, ID and class combination or image URL.
+	 * Beacon strings are never evaluated as selectors, XPath or remote URLs. */
+	private function reported_element( $xpath, $target ) {
+		if ( '' === $target ) {
+			return null;
+		}
+		$parts = preg_split( '/\s*>\s*|\s+/', trim( $target ) );
+		$last = end( $parts );
+		$image = preg_match( '~^(?:https?://|/)~i', $target );
+		if ( '' === $last ) {
+			return null;
+		}
+		if ( ! $image && ! preg_match( '/^([a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)$/D', $last, $match ) ) {
+			return null;
+		}
+		$found = null;
+		$tokens = $image ? array() : preg_split( '/(?=[.#])/', $match[2], -1, PREG_SPLIT_NO_EMPTY );
+		foreach ( $xpath->query( $image ? '//img' : '//body//*' ) as $node ) {
+			if ( $image ) {
+				if ( $node->getAttribute( 'src' ) !== $target && $node->getAttribute( 'data-src' ) !== $target ) {
+					continue;
+				}
+			} else {
+				if ( '' !== $match[1] && strtolower( $match[1] ) !== strtolower( $node->nodeName ) ) {
+					continue;
+				}
+				foreach ( $tokens as $token ) {
+					$value = substr( $token, 1 );
+					if ( '#' === $token[0] ? $node->getAttribute( 'id' ) !== $value
+						: ! in_array( $value, preg_split( '/\s+/', $node->getAttribute( 'class' ) ), true ) ) {
+						continue 2;
+					}
+				}
+			}
+			if ( $found ) {
+				return null;
+			}
+			$found = $node;
+		}
+		return $found;
 	}
 
 	/**
@@ -815,9 +1043,14 @@ class MBRPE_Performance_Doctor {
 				$recs[]  = array(
 					'tier'    => $p75 > $thr['INP']['poor'] ? 'high' : 'medium',
 					'title'   => __( 'Real-user data: INP needs work', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'delay_javascript',
+						'step'   => __( 'Use RUM to find the slow interaction. Test delaying one non-essential script only if it contributes work at that moment.', 'mbr-performance' ),
+						'check'  => __( 'Try the same interaction on mobile and check later INP visits in RUM. A markup scan cannot measure interaction latency.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: INP in ms, 2: optional culprit clause */
-						__( 'Your real p75 INP is %1$dms%2$s. INP only exists when someone interacts, so a static scan cannot see it — this is field-only. Delaying non-critical JavaScript (and loading heavy widgets on interaction) is the lever.', 'mbr-performance' ),
+						__( 'Your estimated p75 INP is %1$dms%2$s. INP only exists when someone interacts, so a static scan cannot see it — this is field-only. Delaying non-critical JavaScript (and loading heavy widgets on interaction) is the lever.', 'mbr-performance' ),
 						(int) round( $p75 ),
 						$culprit ? sprintf(
 							/* translators: %s: element/handler selector */
@@ -839,9 +1072,14 @@ class MBRPE_Performance_Doctor {
 				$recs[]  = array(
 					'tier'    => $p75 > $thr['LCP']['poor'] ? 'high' : 'medium',
 					'title'   => __( 'Real-user data: LCP needs work', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'preload_critical_images_count',
+						'step'   => __( 'Check the LCP element in RUM. If it is an image, check its priority and avoid preloading unrelated images. For text, review font loading.', 'mbr-performance' ),
+						'check'  => __( 'Check for duplicate downloads and review LCP after new visits arrive.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: LCP in seconds, 2: optional culprit clause */
-						__( 'Your real p75 LCP is %1$ss%2$s. Preload the LCP image, serve it as AVIF/WebP, and set fetchpriority=high — those are the levers that move it.', 'mbr-performance' ),
+						__( 'Your estimated p75 LCP is %1$ss%2$s. Check which element appears late before changing its loading priority.', 'mbr-performance' ),
 						number_format( $p75 / 1000, 2 ),
 						$culprit ? sprintf(
 							/* translators: %s: element selector */
@@ -863,9 +1101,14 @@ class MBRPE_Performance_Doctor {
 				$recs[]  = array(
 					'tier'    => $p75 > $thr['CLS']['poor'] ? 'high' : 'medium',
 					'title'   => __( 'Real-user data: CLS needs work', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'image_dimensions_add_missing',
+						'step'   => __( 'Identify the shifting element in RUM. Reserve missing image space or check font swaps if the shift is text.', 'mbr-performance' ),
+						'check'  => __( 'Test a cold page load on mobile and compare CLS from new visits.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: CLS value, 2: optional culprit clause */
-						__( 'Your real p75 CLS is %1$s%2$s. Adding width/height to images is the usual fix; a font swapping to different metrics is the other common cause.', 'mbr-performance' ),
+						__( 'Your estimated p75 CLS is %1$s%2$s. Adding width/height to images is the usual fix; a font swapping to different metrics is the other common cause.', 'mbr-performance' ),
 						number_format( $p75, 3 ),
 						$culprit ? sprintf(
 							/* translators: %s: element selector */
@@ -967,6 +1210,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => 'high',
 					'title'   => __( 'Defer JavaScript', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'defer_javascript',
+						'step'   => __( 'Enable Defer JavaScript on staging, leaving jQuery unchanged for the first test.', 'mbr-performance' ),
+						'check'  => __( 'Check menus, sliders and forms before and after interaction. Compare the blocking script count.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: number of scripts, 2: human file size */
 						__( '%1$d scripts (~%2$s) are blocking first paint. Deferring them moves them out of the critical path.', 'mbr-performance' ),
@@ -992,6 +1240,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => 'high',
 					'title'   => __( 'Delay non-critical JavaScript', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'delay_javascript',
+						'step'   => __( 'Choose one non-essential third-party script to delay. Keep payment, consent and navigation scripts available immediately.', 'mbr-performance' ),
+						'check'  => __( 'Test first taps and tracking with consent. Check the network panel before and after interaction.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: %s: comma-separated script names */
 						__( 'These scripts are not needed for first paint and can wait until interaction: %s', 'mbr-performance' ),
@@ -1005,6 +1258,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => 'medium',
 					'title'   => __( 'Consider deferring jQuery', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'defer_jquery',
+						'step'   => __( 'Test jQuery deferral on staging only. Start after ordinary script deferral works.', 'mbr-performance' ),
+						'check'  => __( 'Check the console for jQuery errors and test menus, validation, basket updates and checkout.', 'mbr-performance' ),
+					),
 					'detail'  => __( 'jQuery is render-blocking. Deferring it can give a real gain, but many themes and inline scripts assume it loads synchronously.', 'mbr-performance' ),
 					'tab'     => 'javascript',
 					'warning' => __( 'Risky — test sliders, menus and forms on a staging copy before enabling.', 'mbr-performance' ),
@@ -1035,6 +1293,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => 'high',
 					'title'   => __( 'Module script runs before the import map', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => '',
+						'step'   => __( 'Ask the theme or plugin maintainer to place the import map before the first module that needs it.', 'mbr-performance' ),
+						'check'  => __( 'Check the console for unresolved imports and try interactive blocks on each affected template.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: %d: number of module scripts in the head */
 						__( '%d module script(s) are printed in the head, but the import map that resolves their imports is printed in the footer. Any bare specifier import in those modules — anything importing @wordpress/interactivity, for example — will fail to resolve. This is a theme or plugin printing a module tag directly rather than registering it, so it needs fixing at source.', 'mbr-performance' ),
@@ -1061,6 +1324,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => 'medium',
 					'title'   => __( 'Hoist module preloads', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'mbrpe_preload_hoist',
+						'step'   => __( 'Enable module preload hoisting for the classic theme. Allow a logged-out visit for learning.', 'mbr-performance' ),
+						'check'  => __( 'Visit again, compare preload hints in the head and check interactive blocks.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: number of module scripts, 2: number of preload hints found in the footer */
 						__( 'This page loads %1$d ES module script(s) — Interactivity API or interactive block code. On a classic theme WordPress only discovers these while the body renders, so it prints all %2$d of their preload hints in the footer, alongside the scripts they were meant to front-run. Preload hoisting learns this URL\'s module set and emits the hints in the head instead, so the browser starts fetching the graph while it is still parsing the head.', 'mbr-performance' ),
@@ -1118,6 +1386,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => $css_heavy ? 'medium' : 'info',
 					'title'   => __( 'Mode B is on, but this page still has render-blocking CSS', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'modeb_enabled',
+						'step'   => __( 'Check the template learning status and exclusions. Allow enough public visits for learning before changing anything.', 'mbr-performance' ),
+						'check'  => __( 'Re-scan when learning finishes. Check styling on mobile, open menus and test any pop-ups.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: number of stylesheets, 2: human file size */
 						__( '%1$d stylesheet(s) (~%2$s) are still blocking render here. Usually that means this template has not finished learning yet — the first few visits to each template are served untouched, so re-run this scan and the number should fall. If it does not, these are sheets Mode B deliberately leaves alone: ones carrying an @import, ones limited to a narrow media query, ones on your exclusion lists, and ones it never saw while learning. Check the template cache on the CSS tab to see which templates are learned.', 'mbr-performance' ),
@@ -1133,6 +1406,11 @@ class MBRPE_Performance_Doctor {
 				$recs[] = array(
 					'tier'    => ( 'css' === $summary['dominant'] ) ? 'high' : 'medium',
 					'title'   => __( 'Generate Used CSS (Mode A)', 'mbr-performance' ),
+					'guide'   => array(
+						'anchor' => 'remove_unused_css',
+						'step'   => __( 'Test Mode A on staging with Mode B off. Wait for CSS generation to finish before comparing.', 'mbr-performance' ),
+						'check'  => __( 'Compare blocking stylesheets and check mobile layouts, hover states and forms for missing styles.', 'mbr-performance' ),
+					),
 					'detail'  => sprintf(
 						/* translators: 1: number of stylesheets, 2: human file size */
 						__( '%1$d stylesheets (~%2$s) are render-blocking. Used CSS inlines the critical part and defers the rest. Combine CSS is a simpler, lighter-touch alternative, and Mode B is the aggressive one — it removes the sheets rather than deferring them, at the cost of needing testing. Enable one of the three, not several.', 'mbr-performance' ),
@@ -1158,6 +1436,11 @@ class MBRPE_Performance_Doctor {
 			$recs[] = array(
 				'tier'    => 'medium',
 				'title'   => __( 'Add image dimensions', 'mbr-performance' ),
+				'guide'   => array(
+					'anchor' => 'image_dimensions_add_missing',
+					'step'   => __( 'Enable Add missing image dimensions. Check whether the affected images have local media metadata.', 'mbr-performance' ),
+					'check'  => __( 'Compare the missing size count. Check that responsive images retain their proportions and review CLS in RUM.', 'mbr-performance' ),
+				),
 				'detail'  => sprintf(
 					/* translators: %d: number of images */
 					__( '%d image(s) have no width/height, which causes layout shift (CLS) as they load. Adding dimensions reserves their space up front.', 'mbr-performance' ),
@@ -1171,9 +1454,14 @@ class MBRPE_Performance_Doctor {
 			$recs[] = array(
 				'tier'    => 'medium',
 				'title'   => __( 'Convert images to AVIF / WebP', 'mbr-performance' ),
+				'guide'   => array(
+					'anchor' => 'webp_auto_convert',
+					'step'   => __( 'Test one image first. Automatic conversion affects new uploads. Review existing files separately before starting a bulk conversion.', 'mbr-performance' ),
+					'check'  => __( 'Check the image response format and size in the browser. A JPEG fallback can remain in the HTML even when a modern format is served.', 'mbr-performance' ),
+				),
 				'detail'  => sprintf(
 					/* translators: %d: number of images */
-					__( '%d image(s) are JPEG or PNG. Next-gen formats typically cut their weight by half or more.', 'mbr-performance' ),
+					__( '%d image(s) are JPEG or PNG. Check whether a modern format is already served before converting files.', 'mbr-performance' ),
 					$images['legacy_format']
 				),
 				'tab'     => 'webp',
@@ -1184,9 +1472,14 @@ class MBRPE_Performance_Doctor {
 			$recs[] = array(
 				'tier'    => 'low',
 				'title'   => __( 'Lazy-load images', 'mbr-performance' ),
+				'guide'   => array(
+					'anchor' => 'lazy_load_images',
+					'step'   => __( 'Enable image lazy loading and keep the main visible image excluded.', 'mbr-performance' ),
+					'check'  => __( 'Scroll the page on mobile. Check that images appear in time and the main image loads immediately.', 'mbr-performance' ),
+				),
 				'detail'  => sprintf(
 					/* translators: %d: number of images */
-					__( '%d image(s) below the fold load up front. Lazy loading defers them until they are about to be seen.', 'mbr-performance' ),
+					__( '%d image(s) after the first two have no lazy loading marker. Check which ones are below the fold.', 'mbr-performance' ),
 					$images['not_lazy']
 				),
 				'tab'     => 'lazy-loading',

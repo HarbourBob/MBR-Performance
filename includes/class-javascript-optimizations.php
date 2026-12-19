@@ -57,7 +57,7 @@ class MBRPE_JavaScript_Optimizations {
      * Constructor.
      */
     private function __construct() {
-        $this->options = mbrpe()->get_options( 'javascript' );
+        $this->options = MBRPE_Asset_Manager::options( 'javascript', mbrpe()->get_options( 'javascript' ) );
         $this->init_optimizations();
     }
 
@@ -79,7 +79,10 @@ class MBRPE_JavaScript_Optimizations {
      * @return string[]
      */
     private function get_exclusion_list( $key ) {
-        $raw = $this->get_option( $key, '' );
+        return self::parse_exclusions( $this->get_option( $key, '' ) );
+    }
+
+    private static function parse_exclusions( $raw ) {
         if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
             return array();
         }
@@ -102,7 +105,7 @@ class MBRPE_JavaScript_Optimizations {
      * @param string[] $exclusions
      * @return bool
      */
-    private function is_excluded( $handle, $src, $exclusions ) {
+    private static function is_excluded( $handle, $src, $exclusions ) {
         if ( empty( $exclusions ) ) {
             return false;
         }
@@ -116,6 +119,15 @@ class MBRPE_JavaScript_Optimizations {
             }
         }
         return false;
+    }
+
+    /** Share the frontend exclusion rules with the RUM page check. */
+    public static function eligible_for_defer( $handle, $src, $options ) {
+        if ( ! empty( $options['delay_javascript'] )
+            && self::is_excluded( $handle, $src, self::parse_exclusions( $options['delay_scripts'] ?? '' ) ) ) {
+            return false;
+        }
+        return ! self::is_excluded( $handle, $src, self::parse_exclusions( $options['exclude_defer'] ?? '' ) );
     }
 
     /**
@@ -227,7 +239,7 @@ class MBRPE_JavaScript_Optimizations {
         // type and would otherwise be undone.
         if ( $this->get_option( 'delay_javascript' ) ) {
             $delay_list = $this->get_exclusion_list( 'delay_scripts' );
-            if ( $this->is_excluded( $handle, $src, $delay_list ) ) {
+            if ( self::is_excluded( $handle, $src, $delay_list ) ) {
                 // Neutralise every <script> in the handle's output so inline
                 // before/after code waits with the file it belongs to. Only the
                 // src-bearing tag gets data-mbr-src; inline blocks keep their
@@ -253,7 +265,7 @@ class MBRPE_JavaScript_Optimizations {
 
         if ( $this->get_option( 'defer_javascript' ) ) {
             $defer_excl = $this->get_exclusion_list( 'exclude_defer' );
-            if ( ! $this->is_excluded( $handle, $src, $defer_excl ) && false === stripos( $tag, ' defer' ) ) {
+            if ( ! self::is_excluded( $handle, $src, $defer_excl ) && false === stripos( $tag, ' defer' ) ) {
                 $tag = str_replace( '<script ', '<script defer ', $tag );
             }
         }
@@ -317,7 +329,7 @@ class MBRPE_JavaScript_Optimizations {
             if ( in_array( $handle, $protected, true ) ) {
                 continue;
             }
-            if ( $this->is_excluded( $handle, isset( $script->src ) ? (string) $script->src : '', $excludes ) ) {
+            if ( self::is_excluded( $handle, isset( $script->src ) ? (string) $script->src : '', $excludes ) ) {
                 continue;
             }
             $wp_scripts->add_data( $handle, 'group', 1 );
@@ -368,7 +380,7 @@ class MBRPE_JavaScript_Optimizations {
         if ( in_array( $handle, array( 'admin-bar' ), true ) ) {
             return $src;
         }
-        if ( $this->is_excluded( (string) $handle, $src, $this->get_exclusion_list( 'exclude_optimization' ) ) ) {
+        if ( self::is_excluded( (string) $handle, $src, $this->get_exclusion_list( 'exclude_optimization' ) ) ) {
             return $src;
         }
         if ( ! class_exists( 'MBRPE_Asset_Minifier' ) ) {
@@ -402,7 +414,7 @@ class MBRPE_JavaScript_Optimizations {
             if ( empty( $obj->extra ) || ! is_array( $obj->extra ) ) {
                 continue;
             }
-            if ( $this->is_excluded( (string) $handle, (string) $obj->src, $exclusions ) ) {
+            if ( self::is_excluded( (string) $handle, (string) $obj->src, $exclusions ) ) {
                 continue;
             }
             foreach ( array( 'before', 'after' ) as $position ) {
@@ -663,7 +675,7 @@ __MBR_TIMEOUT__
         }
 
         // Honour the combined exclusion set (handle or URL substring).
-        if ( $this->is_excluded( $handle, $src, $exclusions ) ) {
+        if ( self::is_excluded( $handle, $src, $exclusions ) ) {
             return false;
         }
 

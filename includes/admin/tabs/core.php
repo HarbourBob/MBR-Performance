@@ -242,6 +242,19 @@ $core_options = isset( $options['core'] ) ? $options['core'] : array();
                     <p class="description"><?php esc_html_e( 'Stops the WordPress 7.0 AI Client and Abilities API from loading. Leave off if you intend to use AI-powered plugins that rely on core connectors.', 'mbr-performance' ); ?></p>
                 </td>
             </tr>
+
+            <tr>
+                <th scope="row">
+                    <label for="disable_random_content">
+                        <?php esc_html_e( 'Disable Random Content (WordPress 7.2+)', 'mbr-performance' ); ?>
+                        <span class="mbr-tooltip" data-tip="<?php esc_attr_e( 'WordPress 7.2 adds a /random/ URL, switched on by default, that redirects visitors to a random published post. Each visit runs a random-order database query and the response cannot be cached, so bots crawling it can add needless server load. Enable this to switch it off using core\'s native wp_enable_random_content_redirect filter: the rewrite rules are removed, the base field on Settings -> Permalinks is hidden and the query variable is ignored. Rewrite rules are refreshed automatically when you save. Has no effect on WordPress below 7.2.', 'mbr-performance' ); ?>">?</span>
+                    </label>
+                </th>
+                <td>
+                    <input type="checkbox" name="mbrpe_options[core][disable_random_content]" id="disable_random_content" value="1" <?php checked( isset( $core_options['disable_random_content'] ) && $core_options['disable_random_content'] ); ?>>
+                    <p class="description"><?php esc_html_e( 'Disable Random Content option on WordPress 7.2 and newer. Before enabling, check that no menu, widget or theme link points to /random/, as those links will stop working.', 'mbr-performance' ); ?></p>
+                </td>
+            </tr>
         </table>
     </div>
     

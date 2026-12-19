@@ -30,7 +30,7 @@ class MBRPE_Page_Cache_Dropin {
 	/**
 	 * Contract version. Must match MBRPE_DROPIN_VERSION in the drop-in template.
 	 */
-	const DROPIN_VERSION = '2.3.2';
+	const DROPIN_VERSION = '2.3.3';
 
 	/**
 	 * Absolute path to the installed drop-in.

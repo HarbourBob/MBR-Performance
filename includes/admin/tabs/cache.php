@@ -13,6 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 $cache  = isset( $options['cache'] ) ? $options['cache'] : array();
 $health = MBRPE_Page_Cache_Dropin::health();
 $last   = get_option( 'mbrpe_cache_last_purge', array() );
+$reasons = MBRPE_Page_Cache_Purge::triggers();
 
 $rules_installed = MBRPE_Page_Cache_Rules::are_installed();
 $rules_possible  = MBRPE_Page_Cache_Rules::server_supports_htaccess() && '' !== MBRPE_Page_Cache_Rules::relative_cache_path();
@@ -44,6 +45,9 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 			</p>
 		</div>
 	<?php endif; ?>
+
+	<p><a class="button" href="?page=mbr-performance&amp;tab=dashboard#mbrpe-inspector"><?php esc_html_e( 'Inspect a URL', 'mbr-performance' ); ?></a>
+	<a class="button" href="?page=mbr-performance&amp;tab=dashboard#mbrpe-purges"><?php esc_html_e( 'Purge history', 'mbr-performance' ); ?></a></p>
 
 	<!-- ================= STATUS ================= -->
 	<div class="mbr-performance-section">
@@ -82,7 +86,7 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 							/* translators: 1: human time diff, 2: reason */
 							esc_html__( '%1$s ago (%2$s)', 'mbr-performance' ),
 							esc_html( human_time_diff( (int) $last['time'] ) ),
-							esc_html( ! empty( $last['reason'] ) ? $last['reason'] : __( 'manual', 'mbr-performance' ) )
+							esc_html( ! empty( $last['reason'] ) ? ( $reasons[ $last['reason'] ] ?? $last['reason'] ) : __( 'manual', 'mbr-performance' ) )
 						);
 					} else {
 						esc_html_e( 'Never', 'mbr-performance' );

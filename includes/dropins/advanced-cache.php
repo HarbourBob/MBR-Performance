@@ -36,7 +36,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Drop-in contract version. Compared against MBRPE_Page_Cache_Dropin::DROPIN_VERSION.
 if ( ! defined( 'MBRPE_DROPIN_VERSION' ) ) {
-	define( 'MBRPE_DROPIN_VERSION', '2.3.2' );
+	define( 'MBRPE_DROPIN_VERSION', '2.3.3' );
 }
 
 // Cache-key algorithm version. Must match MBRPE_Page_Cache::KEY_ALGO.

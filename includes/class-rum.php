@@ -38,7 +38,10 @@ class MBRPE_RUM {
     /**
      * Schema version — bump to trigger a dbDelta on upgrade.
      */
-    const DB_VERSION = 2;
+    const DB_VERSION = 3;
+
+    // Fix the input set across count, percentile and histogram queries on busy sites.
+    private $rollup_max_id = 0;
 
     /**
      * Aggregation cron hook.
@@ -47,7 +50,7 @@ class MBRPE_RUM {
 
     /**
      * Option storing the unix timestamp of the last completed aggregation.
-     * Used to detect raw samples that have arrived since.
+     * The separate raw ID watermark detects pending samples.
      */
     const LAST_AGG_OPTION = 'mbrpe_rum_last_agg';
 
@@ -137,6 +140,8 @@ class MBRPE_RUM {
 
         // Admin-post handlers for the RUM tab buttons.
         if ( is_admin() ) {
+            add_action( 'wp_ajax_mbrpe_rum_fix', array( 'MBRPE_RUM_Fixes', 'ajax' ) );
+            add_action( 'admin_post_mbrpe_apply_rum_fix', array( 'MBRPE_RUM_Fixes', 'apply_post' ) );
             add_action( 'admin_post_mbrpe_rum_clear', array( $this, 'handle_clear' ) );
             add_action( 'admin_post_mbrpe_rum_aggregate_now', array( $this, 'handle_aggregate_now' ) );
         }
@@ -153,14 +158,14 @@ class MBRPE_RUM {
         }
         check_admin_referer( 'mbrpe_rum_aggregate_now' );
 
-        self::maybe_aggregate( true );
+        $completed = ! self::has_pending_raw() || self::maybe_aggregate( true );
 
         wp_safe_redirect(
             add_query_arg(
                 array(
                     'page'    => 'mbr-performance',
                     'tab'     => 'rum',
-                    'rum_agg' => '1',
+                    'rum_agg' => $completed ? '1' : 'failed',
                 ),
                 admin_url( 'admin.php' )
             )
@@ -309,6 +314,7 @@ class MBRPE_RUM {
             device TINYINT(1) NOT NULL DEFAULT 0,
             samples INT(10) UNSIGNED NOT NULL DEFAULT 0,
             p75 FLOAT NOT NULL DEFAULT 0,
+            histogram MEDIUMTEXT NULL,
             good INT(10) UNSIGNED NOT NULL DEFAULT 0,
             ni INT(10) UNSIGNED NOT NULL DEFAULT 0,
             poor INT(10) UNSIGNED NOT NULL DEFAULT 0,
@@ -348,7 +354,14 @@ class MBRPE_RUM {
                 OR option_name IN ( '_transient_mbrpe_rum_raw_count', '_transient_timeout_mbrpe_rum_raw_count' )"
         );
 
-        update_option( 'mbrpe_rum_db_version', self::DB_VERSION );
+        // Never advance the schema version after a failed ALTER. Replay retained
+        // complete days once so existing installations benefit immediately.
+        if ( $wpdb->get_var( "SHOW COLUMNS FROM {$agg} LIKE 'histogram'" ) ) {
+            if ( (int) get_option( 'mbrpe_rum_db_version', 0 ) < self::DB_VERSION ) {
+                delete_option( self::AGG_MAX_ID_OPTION );
+            }
+            update_option( 'mbrpe_rum_db_version', self::DB_VERSION );
+        }
     }
 
     /**
@@ -385,6 +398,9 @@ class MBRPE_RUM {
         $wpdb->query( "DROP TABLE IF EXISTS {$agg}" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
         $wpdb->query( "DROP TABLE IF EXISTS {$lim}" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
         delete_option( 'mbrpe_rum_db_version' );
+        delete_option( MBRPE_RUM_Progress::OPTION );
+        delete_option( MBRPE_Impact_Tracker::OPTION );
+        MBRPE_Guardian::clear_rum();
         delete_option( self::AGG_MAX_ID_OPTION );
     }
 
@@ -498,22 +514,16 @@ class MBRPE_RUM {
             }
 
             // Value: float, bounded. Reject negatives and absurd values.
-            $value = isset( $item['value'] ) ? (float) $item['value'] : -1.0;
-            if ( $value < 0 || $value > 3600000 ) { // hard ceiling: 1 hour in ms.
+            $value = isset( $item['value'] ) && is_numeric( $item['value'] ) ? (float) $item['value'] : -1.0;
+            if ( ! is_finite( $value ) || $value < 0 || $value > 3600000 ) { // hard ceiling: 1 hour in ms.
                 continue;
             }
             $seen[ $metric ] = true;
 
-            // Rating: map the web-vitals string to 0/1/2.
-            $rating = 0;
-            if ( isset( $item['rating'] ) ) {
-                $r = (string) $item['rating'];
-                if ( 'poor' === $r ) {
-                    $rating = 2;
-                } elseif ( 'needs-improvement' === $r ) {
-                    $rating = 1;
-                }
-            }
+            // Keep the chart and the reported percentile on the same thresholds,
+            // even if an older capture script omitted the rating.
+            $threshold = self::thresholds()[ $metric ];
+            $rating = $value > $threshold['poor'] ? 2 : ( $value > $threshold['good'] ? 1 : 0 );
 
             // Attribution — truncate to column widths.
             $target = isset( $item['target'] ) ? substr( sanitize_text_field( (string) $item['target'] ), 0, 255 ) : '';
@@ -918,6 +928,9 @@ class MBRPE_RUM {
      * @return bool
      */
     private function is_builder_preview() {
+        if ( isset( $_GET['mbrpe_asset_scan'] ) || isset( $_GET['mbrpe_asset_preview'] ) ) {
+            return true;
+        }
         // WordPress core post preview.
         if ( function_exists( 'is_preview' ) && is_preview() ) {
             return true;
@@ -1114,17 +1127,21 @@ class MBRPE_RUM {
      * Cron callback: aggregate yesterday-and-today's raw into daily buckets,
      * purge raw beyond the retention window, then trim old aggregates.
      *
-     * @return void
+     * @return bool
      */
     public static function run_aggregation() {
         $self = self::instance();
-        $self->aggregate();
+        if ( (int) get_option( 'mbrpe_rum_db_version', 0 ) < self::DB_VERSION || ! $self->aggregate() ) {
+            return false;
+        }
+        MBRPE_Impact_Tracker::refresh();
         $self->purge_raw();
         $self->trim_aggregates();
+        MBRPE_RUM_Progress::prune();
         self::update_auto_rate();
 
-        // Stamp completion so has_pending_raw() can tell what's new since.
         update_option( self::LAST_AGG_OPTION, time(), false );
+        return true;
     }
 
     /**
@@ -1146,11 +1163,9 @@ class MBRPE_RUM {
      * @return bool
      */
     public static function has_pending_raw() {
-        $newest = self::newest_raw_time();
-        if ( ! $newest ) {
-            return false;
-        }
-        return $newest > (int) get_option( self::LAST_AGG_OPTION, 0 );
+        global $wpdb;
+        $raw = self::raw_table();
+        return (int) $wpdb->get_var( "SELECT MAX(id) FROM {$raw}" ) > (int) get_option( self::AGG_MAX_ID_OPTION, 0 );
     }
 
     /**
@@ -1179,8 +1194,7 @@ class MBRPE_RUM {
             set_transient( 'mbrpe_rum_agg_lock', 1, MINUTE_IN_SECONDS );
         }
 
-        self::run_aggregation();
-        return true;
+        return self::run_aggregation();
     }
 
     /**
@@ -1188,8 +1202,7 @@ class MBRPE_RUM {
      *
      * Each day is aggregated fully from that day's raw (raw is retained long
      * enough that a day is always complete before its raw is purged), so each
-     * daily p75 is exact. Cross-day rollups in the UI are a trend of daily
-     * p75s.
+     * daily p75 is exact. Reports pool compact histograms across days.
      *
      * Since 2.3.1 the work is done in SQL and only for days that have received
      * samples since the last run — normally just today. Before, every day still
@@ -1197,7 +1210,7 @@ class MBRPE_RUM {
      * once, which on a busy site meant tens of megabytes per run and a date
      * filter the indexes could not help with.
      *
-     * @return void
+     * @return bool
      */
     private function aggregate() {
         global $wpdb;
@@ -1205,9 +1218,13 @@ class MBRPE_RUM {
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $max = (int) $wpdb->get_var( "SELECT MAX(id) FROM {$raw}" );
+        if ( $wpdb->last_error ) {
+            return false;
+        }
+        $this->rollup_max_id = $max;
         if ( ! $max ) {
             update_option( self::AGG_MAX_ID_OPTION, 0, false );
-            return;
+            return true;
         }
 
         $since = (int) get_option( self::AGG_MAX_ID_OPTION, 0 );
@@ -1215,16 +1232,22 @@ class MBRPE_RUM {
             $since = 0; // The table was emptied or recreated since the last run.
         }
         if ( $since === $max ) {
-            return;
+            return true;
         }
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $days = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT DATE(created_at) FROM {$raw} WHERE id > %d ORDER BY 1", $since ) );
-        foreach ( (array) $days as $day ) {
-            $this->aggregate_day( (string) $day );
+        $days = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT DATE(created_at) FROM {$raw} WHERE id > %d AND id <= %d ORDER BY 1", $since, $max ) );
+        if ( ! $days ) {
+            return false;
+        }
+        foreach ( $days as $day ) {
+            if ( ! $this->aggregate_day( (string) $day ) ) {
+                return false;
+            }
         }
 
         update_option( self::AGG_MAX_ID_OPTION, $max, false );
+        return true;
     }
 
     /**
@@ -1232,7 +1255,7 @@ class MBRPE_RUM {
      *
      * @since 2.3.1
      * @param string $day Y-m-d, site time.
-     * @return void
+     * @return bool
      */
     private function aggregate_day( $day ) {
         global $wpdb;
@@ -1247,7 +1270,7 @@ class MBRPE_RUM {
                 "SELECT template, metric, device, COUNT(*) AS n,
                         SUM(rating = 0) AS good, SUM(rating = 1) AS ni, SUM(rating = 2) AS poor
                  FROM {$raw}
-                 WHERE created_at >= %s AND created_at < %s
+                 WHERE created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id}
                  GROUP BY template, metric, device",
                 $from,
                 $to
@@ -1255,9 +1278,24 @@ class MBRPE_RUM {
             ARRAY_A
         );
 
-        foreach ( (array) $buckets as $b ) {
+        if ( ! $buckets ) {
+            return false;
+        }
+        // Raw retention can expire part of the oldest day. Never replace a
+        // complete historical report with only the surviving hours on upgrade.
+        $agg = self::agg_table();
+        $stored = $wpdb->get_var( $wpdb->prepare(
+            "SELECT SUM(samples) FROM {$agg} WHERE scope = 'template' AND day = %s", $day
+        ) );
+        if ( $wpdb->last_error ) {
+            return false;
+        }
+        if ( (int) $stored > array_sum( array_column( $buckets, 'n' ) ) ) {
+            return true;
+        }
+        foreach ( $buckets as $b ) {
             $where = array( 'template = %s AND metric = %s AND device = %d', array( $b['template'], $b['metric'], (int) $b['device'] ) );
-            $this->write_bucket(
+            if ( ! $this->write_bucket(
                 $day,
                 'template',
                 $b['template'],
@@ -1268,11 +1306,14 @@ class MBRPE_RUM {
                 (int) $b['good'],
                 (int) $b['ni'],
                 (int) $b['poor'],
-                $this->bucket_worst_target( $where, $from, $to )
-            );
+                $this->bucket_worst_target( $where, $from, $to ),
+                $this->bucket_histogram( $where, $from, $to, $b['metric'] )
+            ) ) {
+                return false;
+            }
         }
 
-        $this->aggregate_urls( $day, $from, $to );
+        return $this->aggregate_urls( $day, $from, $to );
     }
 
     /**
@@ -1286,7 +1327,7 @@ class MBRPE_RUM {
      * @param string $day  Y-m-d.
      * @param string $from Range start, inclusive.
      * @param string $to   Range end, exclusive.
-     * @return void
+     * @return bool
      */
     private function aggregate_urls( $day, $from, $to ) {
         global $wpdb;
@@ -1302,25 +1343,30 @@ class MBRPE_RUM {
         $limit = max( 1, (int) apply_filters( 'mbrpe_rum_url_buckets', self::URL_BUCKETS ) );
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->query( $wpdb->prepare( "DELETE FROM {$agg} WHERE day = %s AND scope = 'url'", $day ) );
+        if ( false === $wpdb->query( $wpdb->prepare( "DELETE FROM {$agg} WHERE day = %s AND scope = 'url'", $day ) ) ) {
+            return false;
+        }
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $groups = $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT DISTINCT metric, device FROM {$raw} WHERE created_at >= %s AND created_at < %s AND rating = 2",
+                "SELECT DISTINCT metric, device FROM {$raw} WHERE created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id} AND rating = 2",
                 $from,
                 $to
             ),
             ARRAY_A
         );
 
+        if ( $wpdb->last_error ) {
+            return false;
+        }
         foreach ( (array) $groups as $g ) {
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $urls = $wpdb->get_results(
                 $wpdb->prepare(
                     "SELECT url_hash, MIN(url_path) AS url_path, COUNT(*) AS n
                      FROM {$raw}
-                     WHERE created_at >= %s AND created_at < %s AND rating = 2 AND metric = %s AND device = %d
+                     WHERE created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id} AND rating = 2 AND metric = %s AND device = %d
                      GROUP BY url_hash
                      ORDER BY n DESC, MIN(id) ASC
                      LIMIT %d",
@@ -1333,10 +1379,13 @@ class MBRPE_RUM {
                 ARRAY_A
             );
 
+            if ( $wpdb->last_error ) {
+                return false;
+            }
             foreach ( (array) $urls as $u ) {
                 $where = array( 'url_hash = %s AND metric = %s AND device = %d AND rating = 2', array( $u['url_hash'], $g['metric'], (int) $g['device'] ) );
                 $n     = (int) $u['n'];
-                $this->write_bucket(
+                if ( ! $this->write_bucket(
                     $day,
                     'url',
                     substr( (string) $u['url_path'], 0, 190 ),
@@ -1347,10 +1396,44 @@ class MBRPE_RUM {
                     0,
                     0,
                     $n,
-                    $this->bucket_worst_target( $where, $from, $to )
-                );
+                    $this->bucket_worst_target( $where, $from, $to ),
+                    $this->bucket_histogram( $where, $from, $to, $g['metric'] )
+                ) ) {
+                    return false;
+                }
             }
         }
+        return true;
+    }
+
+    /**
+     * Sparse distribution. Linear bins up to the poor threshold (10ms LCP,
+     * 1ms INP, .001 CLS), then 1% bins for the long tail. Retain the largest
+     * observed value in each bin so singleton values stay exact. SQL returns
+     * bounded groups even if the whole raw table belongs to one template.
+     */
+    private function bucket_histogram( $where, $from, $to, $metric ) {
+        global $wpdb;
+        $raw   = self::raw_table();
+        $limit = self::thresholds()[ $metric ]['poor'];
+        $step  = array( 'LCP' => 10, 'INP' => 1, 'CLS' => 0.001 )[ $metric ];
+        $args  = array_merge( array( $limit, $step, $limit ), $where[1], array( $from, $to ) );
+        $rows  = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT CASE WHEN ROUND(value, 6) <= %f THEN CEIL(ROUND(value, 6) / %f)
+                             ELSE 500 + CEIL(LN(ROUND(value, 6) / %f) / LN(1.01)) END AS bin_id,
+                        COUNT(*) AS n, MAX(ROUND(value, 6)) AS peak
+                 FROM {$raw} WHERE {$where[0]} AND created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id}
+                 GROUP BY bin_id",
+                $args
+            ),
+            ARRAY_A
+        );
+        $histogram = array();
+        foreach ( (array) $rows as $row ) {
+            $histogram[ (int) $row['bin_id'] ] = array( (int) $row['n'], (float) $row['peak'] );
+        }
+        return $histogram;
     }
 
     /**
@@ -1375,7 +1458,7 @@ class MBRPE_RUM {
         $args = array_merge( $where[1], array( $from, $to, $rank - 1 ) );
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- $where[0] is one of this class's fixed fragments.
-        return (float) $wpdb->get_var( $wpdb->prepare( "SELECT value FROM {$raw} WHERE {$where[0]} AND created_at >= %s AND created_at < %s ORDER BY value ASC LIMIT 1 OFFSET %d", $args ) );
+        return (float) $wpdb->get_var( $wpdb->prepare( "SELECT value FROM {$raw} WHERE {$where[0]} AND created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id} ORDER BY value ASC LIMIT 1 OFFSET %d", $args ) );
     }
 
     /**
@@ -1394,7 +1477,7 @@ class MBRPE_RUM {
         $args = array_merge( $where[1], array( $from, $to ) );
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- $where[0] is one of this class's fixed fragments.
-        $target = $wpdb->get_var( $wpdb->prepare( "SELECT target FROM {$raw} WHERE {$where[0]} AND created_at >= %s AND created_at < %s AND rating = 2 AND target <> '' GROUP BY target ORDER BY COUNT(*) DESC, MIN(id) ASC LIMIT 1", $args ) );
+        $target = $wpdb->get_var( $wpdb->prepare( "SELECT target FROM {$raw} WHERE {$where[0]} AND created_at >= %s AND created_at < %s AND id <= {$this->rollup_max_id} AND rating = 2 AND target <> '' GROUP BY target ORDER BY COUNT(*) DESC, MIN(id) ASC LIMIT 1", $args ) );
 
         return null === $target ? '' : (string) $target;
     }
@@ -1403,25 +1486,29 @@ class MBRPE_RUM {
      * Upsert one aggregate row.
      *
      * @since 2.3.1 Replaces write_buckets(), which took PHP arrays of values.
-     * @return void
+     * @return bool
      */
-    private function write_bucket( $day, $scope, $scope_key, $metric, $device, $samples, $p75, $good, $ni, $poor, $worst_target ) {
+    private function write_bucket( $day, $scope, $scope_key, $metric, $device, $samples, $p75, $good, $ni, $poor, $worst_target, $histogram ) {
+        if ( array_sum( array_column( $histogram, 0 ) ) !== $samples ) {
+            return false;
+        }
         global $wpdb;
         $agg = self::agg_table();
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $wpdb->query(
+        return false !== $wpdb->query(
             $wpdb->prepare(
                 "INSERT INTO {$agg}
-                    (day, scope, scope_key, metric, device, samples, p75, good, ni, poor, worst_target)
-                 VALUES (%s, %s, %s, %s, %d, %d, %f, %d, %d, %d, %s)
+                    (day, scope, scope_key, metric, device, samples, p75, good, ni, poor, worst_target, histogram)
+                 VALUES (%s, %s, %s, %s, %d, %d, %f, %d, %d, %d, %s, %s)
                  ON DUPLICATE KEY UPDATE
                     samples = VALUES(samples),
                     p75 = VALUES(p75),
                     good = VALUES(good),
                     ni = VALUES(ni),
                     poor = VALUES(poor),
-                    worst_target = VALUES(worst_target)",
+                    worst_target = VALUES(worst_target),
+                    histogram = VALUES(histogram)",
                 $day,
                 $scope,
                 $scope_key,
@@ -1432,7 +1519,8 @@ class MBRPE_RUM {
                 $good,
                 $ni,
                 $poor,
-                substr( (string) $worst_target, 0, 255 )
+                substr( (string) $worst_target, 0, 255 ),
+                wp_json_encode( $histogram )
             )
         );
     }
@@ -1449,8 +1537,8 @@ class MBRPE_RUM {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $wpdb->query(
             $wpdb->prepare(
-                "DELETE FROM {$raw} WHERE created_at < ( NOW() - INTERVAL %d DAY )",
-                $days
+                "DELETE FROM {$raw} WHERE created_at < ( %s - INTERVAL %d DAY )",
+                current_time( 'mysql' ), $days
             )
         );
         self::raw_count( true );
@@ -1468,8 +1556,8 @@ class MBRPE_RUM {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $wpdb->query(
             $wpdb->prepare(
-                "DELETE FROM {$agg} WHERE day < ( CURDATE() - INTERVAL %d DAY )",
-                $days
+                "DELETE FROM {$agg} WHERE day < %s",
+                self::start_day( $days )
             )
         );
     }
@@ -1478,113 +1566,238 @@ class MBRPE_RUM {
      * Read helpers (admin panel + Doctor)
      * ------------------------------------------------------------------- */
 
+    // Raw timestamps use site time. Include today and exactly days - 1 prior dates.
+    private static function start_day( $days ) {
+        return gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) . ' UTC' ) - ( max( 1, (int) $days ) - 1 ) * DAY_IN_SECONDS );
+    }
+
     /**
-     * Site-wide scorecard: latest p75 per metric across all templates, with the
-     * good/ni/poor distribution and a total sample count. Uses the most recent
-     * $days of aggregates.
-     *
-     * @param int $days Look-back window.
-     * @return array metric => [ p75, good, ni, poor, samples ]
+     * Pool distributions across days and devices before selecting rank ceil(.75 n).
+     * Old rows have no distribution. Keep their sample weight at their reported
+     * p75, marking affected groups until those rows leave the reporting window.
      */
+    private static function rollup( $rows, $scope ) {
+        $groups = array();
+        foreach ( $rows as $row ) {
+            $key = $row['metric'];
+            if ( 'template' === $scope ) {
+                $key = $row['device'] . ':' . $row['scope_key'];
+            } elseif ( 'url' === $scope ) {
+                $key = $row['scope_key'];
+            }
+            if ( ! isset( $groups[ $key ] ) ) {
+                $groups[ $key ] = array(
+                    'samples' => 0, 'good' => 0, 'ni' => 0, 'poor' => 0,
+                    'bins' => array(), 'legacy' => false,
+                );
+                if ( 'template' === $scope ) {
+                    $groups[ $key ]['template'] = $row['scope_key'];
+                    $groups[ $key ]['device']   = (int) $row['device'];
+                } elseif ( 'url' === $scope ) {
+                    $groups[ $key ]['url_path']     = $row['scope_key'];
+                    $groups[ $key ]['worst_target'] = $row['worst_target'];
+                }
+            }
+            $group = &$groups[ $key ];
+            foreach ( array( 'samples', 'good', 'ni', 'poor' ) as $field ) {
+                $group[ $field ] += (int) $row[ $field ];
+            }
+            $bins = json_decode( (string) ( $row['histogram'] ?? '' ), true );
+            if ( ! is_array( $bins ) || ! $bins || array_sum( array_column( $bins, 0 ) ) !== (int) $row['samples'] ) {
+                $group['legacy'] = true;
+                $value = (float) $row['p75'];
+                $bins = array( 'old:' . $value => array( (int) $row['samples'], $value ) );
+            }
+            foreach ( $bins as $id => $bin ) {
+                if ( isset( $group['bins'][ $id ] ) ) {
+                    $bin[0] += $group['bins'][ $id ][0];
+                    $bin[1] = max( $bin[1], $group['bins'][ $id ][1] );
+                }
+                $group['bins'][ $id ] = $bin;
+            }
+            unset( $group );
+        }
+        foreach ( $groups as &$group ) {
+            $rank = (int) ceil( 0.75 * $group['samples'] );
+            usort( $group['bins'], static function ( $a, $b ) {
+                return $a[1] <=> $b[1];
+            } );
+            foreach ( $group['bins'] as $bin ) {
+                $rank -= $bin[0];
+                if ( $rank <= 0 ) {
+                    $group['p75'] = (float) $bin[1];
+                    break;
+                }
+            }
+            unset( $group['bins'] );
+        }
+        return $groups;
+    }
+
+    // The Doctor can run via AJAX before the first non-AJAX admin request
+    // upgrades the schema. Read legacy aggregates safely in that interval.
+    private static function distribution_column( $alias = '' ) {
+        return (int) get_option( 'mbrpe_rum_db_version', 0 ) >= self::DB_VERSION
+            ? $alias . 'histogram' : 'NULL AS histogram';
+    }
+
+    /** One pooled p75 per day and metric, with gaps for days without samples. */
+    public static function daily_scores( $days ) {
+        global $wpdb;
+        $agg = self::agg_table();
+        $column = self::distribution_column();
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT day, metric, samples, good, ni, poor, p75, {$column}
+             FROM {$agg} WHERE scope = 'template' AND day BETWEEN %s AND %s ORDER BY day",
+            self::start_day( max( 1, min( 90, (int) $days ) ) ), current_time( 'Y-m-d' )
+        ), ARRAY_A );
+        $by_day = array();
+        foreach ( (array) $rows as $row ) {
+            $by_day[ $row['day'] ][] = $row;
+        }
+        foreach ( $by_day as $day => $buckets ) {
+            $by_day[ $day ] = self::rollup( $buckets, 'site' );
+        }
+        return $by_day;
+    }
+
     public static function scorecard( $days = 28 ) {
         global $wpdb;
-        $agg  = self::agg_table();
-        $days = max( 1, (int) $days );
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT metric,
-                        SUM(samples) AS samples,
-                        SUM(good) AS good,
-                        SUM(ni) AS ni,
-                        SUM(poor) AS poor,
-                        SUM(p75 * samples) / NULLIF(SUM(samples),0) AS wp75
-                 FROM {$agg}
-                 WHERE scope = 'template' AND day >= ( CURDATE() - INTERVAL %d DAY )
-                 GROUP BY metric",
-                $days
-            ),
-            ARRAY_A
-        );
-
-        $out = array();
-        foreach ( (array) $rows as $r ) {
-            $out[ $r['metric'] ] = array(
-                'p75'     => (float) $r['wp75'],
-                'good'    => (int) $r['good'],
-                'ni'      => (int) $r['ni'],
-                'poor'    => (int) $r['poor'],
-                'samples' => (int) $r['samples'],
-            );
-        }
-        return $out;
+        $agg = self::agg_table();
+        $column = self::distribution_column();
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT metric, samples, good, ni, poor, p75, {$column}
+             FROM {$agg} WHERE scope = 'template' AND day BETWEEN %s AND %s",
+            self::start_day( $days ), current_time( 'Y-m-d' )
+        ), ARRAY_A );
+        return self::rollup( (array) $rows, 'site' );
     }
 
-    /**
-     * Per-template breakdown for a given metric.
-     *
-     * @param string $metric
-     * @param int    $days
-     * @return array Rows keyed by template with p75 and sample count per device.
-     */
     public static function by_template( $metric, $days = 28 ) {
         global $wpdb;
-        $agg    = self::agg_table();
-        $metric = strtoupper( sanitize_text_field( $metric ) );
-        $days   = max( 1, (int) $days );
+        $agg = self::agg_table();
+        $column = self::distribution_column();
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT metric, scope_key, device, samples, good, ni, poor, p75, {$column}
+             FROM {$agg} WHERE scope = 'template' AND metric = %s AND day BETWEEN %s AND %s",
+            strtoupper( $metric ), self::start_day( $days ), current_time( 'Y-m-d' )
+        ), ARRAY_A );
+        $groups = self::rollup( (array) $rows, 'template' );
+        usort( $groups, static function ( $a, $b ) {
+            return $b['p75'] <=> $a['p75'];
+        } );
+        return $groups;
+    }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT scope_key AS template, device,
-                        SUM(p75 * samples) / NULLIF(SUM(samples),0) AS p75,
-                        SUM(samples) AS samples
-                 FROM {$agg}
-                 WHERE scope = 'template' AND metric = %s AND day >= ( CURDATE() - INTERVAL %d DAY )
-                 GROUP BY scope_key, device
-                 ORDER BY p75 DESC",
-                $metric,
-                $days
-            ),
-            ARRAY_A
+    /** Match the attribution displayed in the URL table, without trusting client input. */
+    public static function reported_target( $metric, $path ) {
+        global $wpdb;
+        $agg = self::agg_table();
+        return (string) $wpdb->get_var( $wpdb->prepare(
+            "SELECT worst_target FROM {$agg}
+             WHERE scope = 'url' AND metric = %s AND scope_key = %s AND day BETWEEN %s AND %s
+               AND worst_target <> '' ORDER BY poor DESC, day DESC, device ASC LIMIT 1",
+            $metric, $path, self::start_day( 28 ), current_time( 'Y-m-d' )
+        ) );
+    }
+
+    /** Retained interaction evidence for the displayed target. Never output beacon detail verbatim. */
+    public static function interaction_note( $path, $target ) {
+        if ( '' === $target ) {
+            return '';
+        }
+        global $wpdb;
+        $raw = self::raw_table();
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT COUNT(*) AS total, SUM(detail LIKE %s) AS frames,
+                    SUM(detail LIKE %s) AS keyboard, SUM(detail LIKE %s) AS pointer
+             FROM {$raw} WHERE url_hash = %s AND metric = 'INP' AND rating = 2 AND target = %s AND created_at BETWEEN %s AND %s",
+            '%(LoAF)', 'keyboard%', 'pointer%', md5( $path ), $target, self::start_day( 28 ) . ' 00:00:00', current_time( 'Y-m-d' ) . ' 23:59:59'
+        ), ARRAY_A );
+        if ( empty( $rows[0]['total'] ) ) {
+            return '';
+        }
+        $row = $rows[0];
+        return sprintf(
+            __( 'Of %1$d retained poor interactions on this target, %2$d were reported as pointer, %3$d as keyboard and %4$d included a long animation frame. Some browsers omit these details.', 'mbr-performance' ),
+            (int) $row['total'], (int) $row['pointer'], (int) $row['keyboard'], (int) $row['frames']
         );
     }
 
     /**
-     * Worst URLs by poor-rating count for a metric.
+     * How often each phase was the slowest part of a retained poor sample.
+     * LCP and INP beacons name their longest phase. CLS beacons carry the time
+     * of the largest shift, split here at five seconds after navigation.
+     * Beacon detail is only matched against these fixed patterns, never output.
      *
-     * @param string $metric
-     * @param int    $limit
-     * @param int    $days
-     * @return array
+     * @return int[] Counts by phase. Empty when no sample carried the detail.
      */
+    public static function phase_counts( $metric, $path, $target = '' ) {
+        global $wpdb;
+        if ( ! in_array( $metric, array( 'LCP', 'INP', 'CLS' ), true ) ) {
+            return array();
+        }
+        $raw = self::raw_table();
+        $args = array();
+        $where = '';
+        if ( 'CLS' === $metric ) {
+            // A non-numeric string otherwise coerces to zero and looks like an early shift.
+            $keys   = array( 'early', 'late' );
+            $select = array( 'SUM(detail + 0 < 5000) AS p0', 'SUM(detail + 0 >= 5000) AS p1' );
+            $where  = " AND detail REGEXP '^[0-9]{1,10}$'";
+        } else {
+            // Match whole beacon values. A single sample cannot vote for two phases.
+            $lcp = 'LCP' === $metric;
+            $keys = $lcp ? array( 'ttfb', 'delay', 'load', 'paint' ) : array( 'input', 'processing', 'presentation' );
+            $select = array();
+            foreach ( $keys as $i => $key ) {
+                if ( $lcp ) {
+                    $select[] = "SUM(detail IN (%s, %s)) AS p{$i}";
+                    array_push( $args, 'resource ' . $key, 'render ' . $key );
+                } else {
+                    $select[] = "SUM(detail IN (%s, %s, %s, %s)) AS p{$i}";
+                    foreach ( array( 'pointer ', 'keyboard ' ) as $type ) {
+                        array_push( $args, $type . $key, $type . $key . ' (LoAF)' );
+                    }
+                }
+            }
+        }
+        array_push( $args, md5( $path ), $metric, self::start_day( 28 ) . ' 00:00:00', current_time( 'Y-m-d' ) . ' 23:59:59' );
+        if ( 'INP' === $metric && '' !== $target ) {
+            $where = ' AND target = %s';
+            $args[] = $target;
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Fixed SQL fragments, all values bound.
+        $sql = $wpdb->prepare( 'SELECT ' . implode( ', ', $select ) . " FROM {$raw} WHERE url_hash = %s AND metric = %s AND rating = 2 AND created_at BETWEEN %s AND %s" . $where, $args );
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Prepared above.
+        $rows   = $wpdb->get_results( $sql, ARRAY_A );
+        $counts = array();
+        foreach ( $keys as $i => $key ) {
+            $counts[ $key ] = isset( $rows[0][ 'p' . $i ] ) ? (int) $rows[0][ 'p' . $i ] : 0;
+        }
+        return array_sum( $counts ) ? $counts : array();
+    }
+
+    /** Only fetch distributions for the requested top URLs. URL rows contain poor samples only. */
     public static function worst_urls( $metric, $limit = 10, $days = 28 ) {
         global $wpdb;
         $agg    = self::agg_table();
-        $metric = strtoupper( sanitize_text_field( $metric ) );
-        $limit  = max( 1, min( 100, (int) $limit ) );
-        $days   = max( 1, (int) $days );
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT scope_key AS url_path,
-                        SUM(poor) AS poor,
-                        SUM(samples) AS samples,
-                        SUM(p75 * samples) / NULLIF(SUM(samples),0) AS p75,
-                        MAX(worst_target) AS worst_target
-                 FROM {$agg}
-                 WHERE scope = 'url' AND metric = %s AND day >= ( CURDATE() - INTERVAL %d DAY )
-                 GROUP BY scope_key
-                 ORDER BY poor DESC
-                 LIMIT %d",
-                $metric,
-                $days,
-                $limit
-            ),
-            ARRAY_A
-        );
+        $metric = strtoupper( $metric );
+        $from   = self::start_day( $days );
+        $to     = current_time( 'Y-m-d' );
+        $column = self::distribution_column( 'a.' );
+        $rows   = $wpdb->get_results( $wpdb->prepare(
+            "SELECT a.metric, top_urls.scope_key, a.samples, a.good, a.ni, a.poor, a.p75, {$column}, a.worst_target
+             FROM {$agg} a INNER JOIN (
+                 SELECT scope_key, SUM(poor) AS total FROM {$agg}
+                 WHERE scope = 'url' AND metric = %s AND day BETWEEN %s AND %s
+                 GROUP BY scope_key ORDER BY total DESC, scope_key LIMIT %d
+             ) top_urls ON a.scope_key = top_urls.scope_key
+             WHERE a.scope = 'url' AND a.metric = %s AND a.day BETWEEN %s AND %s
+             ORDER BY top_urls.total DESC, top_urls.scope_key, (a.worst_target <> '') DESC, a.poor DESC, a.day DESC, a.device ASC",
+            $metric, $from, $to, max( 1, min( 100, (int) $limit ) ), $metric, $from, $to
+        ), ARRAY_A );
+        return array_values( self::rollup( (array) $rows, 'url' ) );
     }
 
     /**
@@ -1625,12 +1838,12 @@ class MBRPE_RUM {
                 "SELECT worst_target
                  FROM {$agg}
                  WHERE scope = 'template' AND metric = %s AND worst_target <> ''
-                       AND day >= ( CURDATE() - INTERVAL %d DAY )
+                       AND day BETWEEN %s AND %s
                  GROUP BY worst_target
                  ORDER BY SUM(poor) DESC
                  LIMIT 1",
                 $metric,
-                $days
+                self::start_day( $days ), current_time( 'Y-m-d' )
             )
         );
 
@@ -1651,6 +1864,9 @@ class MBRPE_RUM {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $wpdb->query( "TRUNCATE TABLE {$agg}" );
         delete_option( self::AGG_MAX_ID_OPTION );
+        delete_option( MBRPE_RUM_Progress::OPTION );
+        delete_option( MBRPE_Impact_Tracker::OPTION );
+        MBRPE_Guardian::clear_rum();
         self::raw_count( true );
     }
 
