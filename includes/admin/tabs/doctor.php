@@ -8,6 +8,7 @@ defined( 'ABSPATH' ) || exit;
 		<p><?php esc_html_e( 'Scan a public page, save a baseline and try one recommendation. Return here to compare the same pages after your change.', 'mbr-performance' ); ?></p>
 		<label for="mbr-doctor-url"><strong><?php esc_html_e( 'Page to analyse', 'mbr-performance' ); ?></strong></label>
 		<div class="mbr-doc-actions">
+            <a class="button" href="?page=mbr-performance&amp;tab=server-doctor"><?php esc_html_e( 'Server Doctor', 'mbr-performance' ); ?></a>
 			<input type="url" id="mbr-doctor-url" class="regular-text code" maxlength="2048" value="<?php echo esc_attr( MBRPE_Guardian::doctor_url() ); ?>">
 			<button type="button" class="button button-primary" id="mbr-run-doctor"><?php esc_html_e( 'Run analysis', 'mbr-performance' ); ?></button>
 			<button type="button" class="button" id="mbr-run-doctor-site"><?php esc_html_e( 'Scan key templates', 'mbr-performance' ); ?></button>

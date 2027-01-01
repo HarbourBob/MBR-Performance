@@ -11,9 +11,13 @@ $states = array(
 );
 ?>
 <div class="mbr-performance-tab-content mbrpe-dashboard">
+    <?php MBRPE_Audit::summary(); ?>
+    <?php if ( get_option( MBRPE_DB_Manager::ALERT ) ) { MBRPE_DB_Manager::guardian_notice(); } ?>
+    <?php MBRPE_Smart::render( 'summary' ); ?>
     <?php MBRPE_Guardian::summary(); ?>
 	<section class="mbr-performance-section">
 		<h2><?php esc_html_e( 'Performance dashboard', 'mbr-performance' ); ?></h2>
+        <p><a href="?page=mbr-performance&amp;tab=cache-dashboard">Cache Intelligence →</a> Check public responses, investigate bypasses and compare load times.</p>
 		<div class="mbrpe-dash-grid">
 			<div><strong><?php esc_html_e( 'Page cache', 'mbr-performance' ); ?></strong>
 				<b><?php echo esc_html( $method ); ?></b>
@@ -41,6 +45,7 @@ $states = array(
 				<a href="<?php echo esc_url( $signal[2] ); ?>"><?php esc_html_e( 'Investigate', 'mbr-performance' ); ?></a></p>
 		<?php endforeach; ?>
 		<div class="mbrpe-dash-actions">
+            <a class="button" href="?page=mbr-performance&amp;tab=server"><?php esc_html_e( 'Server Profiler', 'mbr-performance' ); ?></a>
 			<a class="button" href="?page=mbr-performance&amp;tab=intelligence"><?php esc_html_e( 'Performance Intelligence', 'mbr-performance' ); ?></a>
 			<a class="button button-primary" href="#mbrpe-inspector"><?php esc_html_e( 'Inspect a URL', 'mbr-performance' ); ?></a>
 			<a class="button" href="#mbrpe-purges"><?php esc_html_e( 'Purge history', 'mbr-performance' ); ?></a>
@@ -94,7 +99,7 @@ $states = array(
 	<section class="mbr-performance-section" id="mbrpe-inspector">
 		<h2><?php esc_html_e( 'Cache inspector', 'mbr-performance' ); ?></h2>
 		<p><?php esc_html_e( 'Check shared files on this server without requesting the page. A fresh file can still be bypassed by cookies, browser rules or other caches.', 'mbr-performance' ); ?></p>
-		<form method="post" action="?page=mbr-performance&amp;tab=dashboard#mbrpe-inspector">
+		<form method="post" action="?page=mbr-performance&amp;tab=overview#mbrpe-inspector">
 			<?php wp_nonce_field( 'mbrpe_inspect', 'mbrpe_inspect_nonce' ); ?>
 			<label for="mbrpe-url"><?php esc_html_e( 'Public URL on this site', 'mbr-performance' ); ?></label>
 			<div class="mbrpe-dash-actions">
@@ -136,13 +141,16 @@ $states = array(
 	<section class="mbr-performance-section" id="mbrpe-purges">
 		<h2><?php esc_html_e( 'Purge history', 'mbr-performance' ); ?></h2>
 		<p><?php esc_html_e( 'Latest 50 page cache purges triggered on this site since 2.5.0, newest first. Counts cover shared HTML copies only. Zero means no shared HTML was removed. Expiry sweeps and individual member resets are excluded.', 'mbr-performance' ); ?></p>
+		<?php if ( $events ) : ?>
+			<p class="mbrpe-purge-help"><?php esc_html_e( '“Requested by” confirms a direct request. “In call chain” means a plugin was involved, but may not have requested the purge. “Affected” names the plugin that changed.', 'mbr-performance' ); ?></p>
+		<?php endif; ?>
 		<?php if ( ! $events ) : ?>
 			<p><?php esc_html_e( 'No page cache purges recorded yet.', 'mbr-performance' ); ?></p>
 		<?php else : ?>
 			<div class="mbrpe-dash-table" tabindex="0" role="region" aria-label="<?php esc_attr_e( 'Purge history', 'mbr-performance' ); ?>">
 			<table class="widefat striped">
 				<thead><tr>
-				<?php foreach ( array( __( 'Site time', 'mbr-performance' ), __( 'Trigger', 'mbr-performance' ), __( 'Scope', 'mbr-performance' ), __( 'HTML removed', 'mbr-performance' ) ) as $heading ) : ?>
+				<?php foreach ( array( __( 'Site time', 'mbr-performance' ), __( 'Trigger', 'mbr-performance' ), __( 'Plugin or source', 'mbr-performance' ), __( 'Scope', 'mbr-performance' ), __( 'HTML removed', 'mbr-performance' ) ) as $heading ) : ?>
 					<th scope="col"><?php echo esc_html( $heading ); ?></th>
 				<?php endforeach; ?>
 				</tr></thead>
@@ -157,6 +165,7 @@ $states = array(
 					?>
 					<tr><td><?php echo esc_html( wp_date( $format, $event['time'] ) ); ?></td>
 						<td><?php echo esc_html( $triggers[ $event['reason'] ] ?? $triggers['other'] ); ?></td>
+						<td class="mbrpe-purge-source"><?php echo esc_html( MBRPE_Purge_Source::describe( $event ) ); ?></td>
 						<td><?php echo esc_html( $scope ); ?></td>
 						<td><?php echo esc_html( number_format_i18n( $event['removed'] ) ); ?></td>
 					</tr>

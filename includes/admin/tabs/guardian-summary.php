@@ -4,7 +4,7 @@ defined( 'ABSPATH' ) || exit;
 <section class="mbr-performance-section mbr-guardian">
     <h2><?php esc_html_e( 'Performance Guardian', 'mbr-performance' ); ?></h2>
     <?php if ( ! $data['runs'] ) : ?>
-        <p><?php esc_html_e( 'Choose important pages and check them against six performance budgets. Scheduling and email are optional.', 'mbr-performance' ); ?></p>
+        <p><?php esc_html_e( 'Choose important pages and check them against performance budgets. Scheduling and email are optional.', 'mbr-performance' ); ?></p>
     <?php else : ?>
         <div class="mbrpe-dash-grid">
             <?php foreach ( array(

@@ -26,6 +26,7 @@ $target = MBRPE_RUM_Fixes::page_url( $path );
 <div class="mbr-performance-tab-content mbr-assets" id="mbr-assets">
     <section class="mbr-performance-section">
         <h2><?php esc_html_e( 'Asset Manager', 'mbr-performance' ); ?></h2>
+        <a href="?page=mbr-performance&amp;tab=asset-dashboard&amp;asset_page=<?php echo esc_attr( rawurlencode( $path ) ); ?>">CSS &amp; JavaScript Intelligence →</a>
         <?php if ( isset( $messages[ $status ] ) ) : ?><p class="mbr-a-message" role="status"><?php echo esc_html( $messages[ $status ] ); ?></p><?php endif; ?>
         <?php if ( $editable ) : ?>
             <form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post">

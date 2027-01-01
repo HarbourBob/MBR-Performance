@@ -91,6 +91,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
 
     <div class="mbr-performance-section">
         <h2><?php esc_html_e( 'Real User Monitoring', 'mbr-performance' ); ?></h2>
+        <a href="?page=mbr-performance&amp;tab=vitals">Core Web Vitals Intelligence →</a>
         <p class="description">
             <?php esc_html_e( 'Collects real-user Core Web Vitals (LCP, CLS, INP) from actual visitors and stores them in a local database table. No cookies, no IP addresses, no data ever leaves your server. Unlike the Doctor\'s synthetic scan, this is field data — and it is the only way to see INP, which only exists when a real person interacts with the page.', 'mbr-performance' ); ?>
         </p>
@@ -100,7 +101,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                 <th scope="row"><?php esc_html_e( 'Enable RUM', 'mbr-performance' ); ?></th>
                 <td>
                     <label>
-                        <input type="checkbox" name="mbrpe_options[rum][enabled]" value="1" <?php checked( $enabled ); ?>>
+                        <input type="checkbox" name="mbrpe_options[rum][enabled]" id="mbr-rum-enabled" value="1" <?php checked( $enabled ); ?>>
                         <?php esc_html_e( 'Collect Core Web Vitals from real visitors', 'mbr-performance' ); ?>
                     </label>
                     <p class="description"><?php esc_html_e( 'Off by default. Loads a small (~12 KB) script for visitors, which sends one short report per page view as the visitor leaves. It is kept out of combine/defer/delay so it measures accurately.', 'mbr-performance' ); ?></p>
@@ -128,7 +129,7 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                         <label style="display:block;">
                             <input type="radio" name="mbrpe_options[rum][sample_mode]" value="fixed" <?php checked( 'fixed', $mode ); ?>>
                             <?php esc_html_e( 'Fixed:', 'mbr-performance' ); ?>
-                            <input type="number" name="mbrpe_options[rum][sample_rate]" value="<?php echo esc_attr( $sample ); ?>" min="1" max="100" step="1" class="small-text"> %
+                            <input type="number" name="mbrpe_options[rum][sample_rate]" id="mbr-rum-rate" value="<?php echo esc_attr( $sample ); ?>" min="1" max="100" step="1" class="small-text"> %
                         </label>
                     </fieldset>
                     <p class="description"><?php esc_html_e( 'Automatic measures about 5,000 page views a day — every page view on a quieter site, a fraction on a busy one — and adjusts hourly as your traffic changes. The p75 stays steady well below 100%, and the database stays small.', 'mbr-performance' ); ?></p>
@@ -150,12 +151,12 @@ $pending   = $enabled ? MBRPE_RUM::has_pending_raw() : false;
                 <th scope="row"><?php esc_html_e( 'Retention', 'mbr-performance' ); ?></th>
                 <td>
                     <label><?php esc_html_e( 'Raw samples', 'mbr-performance' ); ?>
-                        <input type="number" name="mbrpe_options[rum][raw_retention_days]" value="<?php echo esc_attr( $raw_days ); ?>" min="1" max="30" step="1" class="small-text">
+                        <input type="number" name="mbrpe_options[rum][raw_retention_days]" id="mbr-rum-raw" value="<?php echo esc_attr( $raw_days ); ?>" min="1" max="30" step="1" class="small-text">
                         <?php esc_html_e( 'days', 'mbr-performance' ); ?>
                     </label>
                     &nbsp;&nbsp;
                     <label><?php esc_html_e( 'Aggregates', 'mbr-performance' ); ?>
-                        <input type="number" name="mbrpe_options[rum][agg_retention_days]" value="<?php echo esc_attr( $agg_days ); ?>" min="7" max="365" step="1" class="small-text">
+                        <input type="number" name="mbrpe_options[rum][agg_retention_days]" id="mbr-rum-agg" value="<?php echo esc_attr( $agg_days ); ?>" min="7" max="365" step="1" class="small-text">
                         <?php esc_html_e( 'days', 'mbr-performance' ); ?>
                     </label>
                     <p class="description"><?php esc_html_e( 'An hourly job rolls new raw samples into daily per-template and per-URL aggregates, then deletes raw beyond the raw window. Aggregates are trimmed beyond the aggregate window.', 'mbr-performance' ); ?></p>

@@ -10,10 +10,25 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+$backup_until = MBRPE_DB_Manager::backup_until();
 $db_options = isset( $options['database'] ) ? $options['database'] : array();
 ?>
 
 <div class="mbr-performance-tab-content">
+    <div class="mbr-performance-section">
+        <h2>Database settings</h2>
+        <p><a href="?page=mbr-performance&amp;tab=db-dashboard">Database Dashboard →</a> &nbsp; <a href="?page=mbr-performance&amp;tab=db-recovery">Preview cleanup and restore quarantined records →</a></p>
+        <p>These original maintenance controls operate directly, outside quarantine. Existing scheduled jobs continue under the settings below. Check your backup before enabling permanent cleanup.</p>
+        <input type="hidden" name="mbrpe_db_backup" value="0">
+        <label><input type="checkbox" id="mbr-db-backup" name="mbrpe_db_backup" value="<?php echo $backup_until ? 'saved' : '1'; ?>" <?php checked( (bool) $backup_until ); ?> aria-describedby="mbr-db-backup-note"> I have verified a current database backup and understand that manual maintenance here can be permanent.</label>
+        <p class="description" id="mbr-db-backup-note">
+            <?php if ( $backup_until ) : ?>
+                <?php echo esc_html( sprintf( __( 'Confirmed for your account on this site until %s. Switch off and save to clear it sooner.', 'mbr-performance' ), wp_date( 'j M Y, H:i T', $backup_until ) ) ); ?>
+            <?php else : ?>
+                <?php esc_html_e( 'Save Changes remembers this confirmation for 24 hours for your account on this site.', 'mbr-performance' ); ?>
+            <?php endif; ?>
+        </p>
+    </div>
     
     <div class="mbr-performance-notice">
         <p><strong><?php esc_html_e( '⚠️ IMPORTANT:', 'mbr-performance' ); ?></strong> <?php esc_html_e( 'Always backup your database before using cleanup features. These operations are permanent and cannot be undone.', 'mbr-performance' ); ?></p>
@@ -187,6 +202,17 @@ $db_options = isset( $options['database'] ) ? $options['database'] : array();
 ob_start();
 ?>
 (function(){
+    // This travels with the settings page even if a cache serves an older admin-ui.js.
+    // Send the actual switch state, including an unsaved off, on legacy jQuery requests.
+    var actions = <?php echo wp_json_encode( MBRPE_DB_Manager::MAINTENANCE ); ?>;
+    jQuery.ajaxPrefilter(function(options, original) {
+        var data = original.data;
+        if (!data || typeof data.action !== 'string' || data.action.indexOf('mbrpe_') !== 0 ||
+            actions.indexOf(data.action.slice(6)) < 0 || data.db_backup !== undefined ||
+            options.url !== mbrpeData.ajaxUrl || typeof options.data !== 'string') return;
+        var box = document.getElementById('mbr-db-backup');
+        options.data += '&db_backup=' + encodeURIComponent(box && box.checked ? box.value : '0');
+    });
     var btn=document.getElementById('mbr-db-cleanup-now');
     if(!btn) return;
     btn.addEventListener('click',function(){
@@ -195,6 +221,8 @@ ob_start();
         s.textContent='<?php echo esc_js( __( 'Running…', 'mbr-performance' ) ); ?>';
         var d=new FormData();
         d.append('action','mbrpe_db_cleanup_run');
+        var backup=document.getElementById('mbr-db-backup');
+        d.append('db_backup',backup.checked?backup.value:'0');
         d.append('nonce',mbrpeData.nonce);
         fetch(mbrpeData.ajaxUrl,{method:'POST',body:d,credentials:'same-origin'})
             .then(function(r){return r.json();})
@@ -203,7 +231,7 @@ ob_start();
                     s.textContent='<?php echo esc_js( __( 'Done. Reloading…', 'mbr-performance' ) ); ?>';
                     setTimeout(function(){location.reload();},700);
                 } else {
-                    s.textContent='<?php echo esc_js( __( 'Failed.', 'mbr-performance' ) ); ?>';
+                    s.textContent=(j&&j.data&&j.data.message)||'<?php echo esc_js( __( 'Failed.', 'mbr-performance' ) ); ?>';
                     btn.disabled=false;
                 }
             })

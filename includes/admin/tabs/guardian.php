@@ -1,6 +1,9 @@
 <?php
 /** Guardian uses separate admin-post forms, outside the plugin settings form. */
 defined( 'ABSPATH' ) || exit;
+echo '<p><a href="?page=mbr-performance&amp;tab=third-monitor">' . esc_html__( 'Third-party monitoring and alerts for these pages', 'mbr-performance' ) . ' →</a></p>';
+MBRPE_DB_Manager::guardian_notice();
+echo '<p><a href="?page=mbr-performance&amp;tab=cache-doctor">Cache Doctor →</a> Investigate repeated misses, unexpected bypasses and slower responses.</p>';
 $messages = array(
     'saved' => __( 'Guardian settings saved. Run a check to refresh the readings.', 'mbr-performance' ),
     'checked' => __( 'Check complete. Review the results below.', 'mbr-performance' ),
@@ -54,7 +57,8 @@ $next = wp_next_scheduled( self::CHECK );
                 <div><?php echo esc_html( MBRPE_Guardian_Report::format( $key, $item['value'] ) . ' / ' . MBRPE_Guardian_Report::format( $key, $item['limit'] ) ); ?></div>
                 <div class="mbr-g-track" aria-hidden="true"><span style="width:<?php echo min( 100, $percent ); ?>%"></span></div>
                 <b><?php echo esc_html( $states[ $state ] . ( null !== $item['value'] ? ' · ' . $percent . '%' : '' ) ); ?></b>
-                <?php if ( $item['path'] ) : ?><a href="#page-<?php echo esc_attr( md5( $item['path'] ) ); ?>"><?php echo esc_html( $item['path'] ); ?></a><?php endif; ?>
+                <?php if ( $item['path'] ) : ?><a href="?page=mbr-performance&amp;tab=server&amp;server_path=<?php echo esc_attr( rawurlencode( $path ) ); ?>"><?php esc_html_e( 'Profile server', 'mbr-performance' ); ?></a>
+                    <a href="#page-<?php echo esc_attr( md5( $item['path'] ) ); ?>"><?php echo esc_html( $item['path'] ); ?></a><?php endif; ?>
             </div>
         <?php endforeach; ?>
         </div>
@@ -80,7 +84,7 @@ $next = wp_next_scheduled( self::CHECK );
                 <?php endif; ?>
                 <div class="mbrpe-dash-actions">
                     <a href="#page-<?php echo esc_attr( md5( $path ) ); ?>"><?php esc_html_e( 'Compare checks', 'mbr-performance' ); ?></a>
-                    <a href="<?php echo esc_url( 'cache' === $issue['type'] ? '?page=mbr-performance&tab=cache' : $doctor( $path ) ); ?>"><?php esc_html_e( 'Investigate', 'mbr-performance' ); ?></a>
+                    <a href="<?php echo esc_url( 'cache' === $issue['type'] ? '?page=mbr-performance&tab=cache-detective&ci_path=' . rawurlencode( $path ) : $doctor( $path ) ); ?>"><?php esc_html_e( 'Investigate', 'mbr-performance' ); ?></a>
                     <?php if ( $allowed ) : $start( 'dismiss' ); ?><input type="hidden" name="id" value="<?php echo esc_attr( $id ); ?>">
                         <button class="button" type="submit"><?php esc_html_e( 'Dismiss', 'mbr-performance' ); ?></button></form>
                     <?php endif; ?>
@@ -166,7 +170,11 @@ $next = wp_next_scheduled( self::CHECK );
         <p><?php esc_html_e( 'Use the final URL or a path such as /shop/. Leave out query strings and fragments. Removing a page deletes its check history.', 'mbr-performance' ); ?></p>
         <h3><?php esc_html_e( 'Budget limits', 'mbr-performance' ); ?></h3>
         <div class="mbr-g-budgets">
+            <label><?php esc_html_e( 'Image weight (MB, optional)', 'mbr-performance' ); ?>
+                <input type="number" min="0.001" step="0.001" max="1000" name="image_mb" placeholder="<?php esc_attr_e( 'Off', 'mbr-performance' ); ?>" value="<?php echo esc_attr( isset( $config['limits']['images'] ) ? $config['limits']['images'] / 1000000 : '' ); ?>">
+            </label>
             <?php foreach ( $config['limits'] as $key => $value ) :
+                if ( 'images' === $key ) { continue; }
                 $unit = in_array( $key, array( 'LCP', 'INP', 'response' ), true ) ? ' (ms)' : ( 'bytes' === $key ? ' (MB)' : '' );
                 $step = in_array( $key, array( 'CLS', 'bytes' ), true ) ? '0.001' : '1'; ?>
                 <label><?php echo esc_html( $labels[ $key ] . $unit ); ?>

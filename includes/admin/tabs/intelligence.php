@@ -15,6 +15,8 @@ $base = self::TAB;
     <section class="mbr-performance-section">
         <h2><?php esc_html_e( 'Performance Intelligence', 'mbr-performance' ); ?></h2>
         <div class="mbrpe-dash-actions">
+            <?php $profile = MBRPE_Server::history()[0] ?? null; ?>
+            <a class="button" href="?page=mbr-performance&amp;tab=server"><?php echo esc_html( __( 'Server Profiler', 'mbr-performance' ) . ( $profile ? ' · ' . $profile['score'] . '/100' : '' ) ); ?></a>
             <a class="button" href="<?php echo esc_url( MBRPE_Guardian::TAB ); ?>"><?php esc_html_e( 'Performance Guardian', 'mbr-performance' ); ?></a>
             <a class="button button-primary" href="#mbr-impact"><?php esc_html_e( 'Optimisation impact', 'mbr-performance' ); ?></a>
             <a class="button" href="#mbr-timeline"><?php esc_html_e( 'Timeline', 'mbr-performance' ); ?></a>

@@ -36,7 +36,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Drop-in contract version. Compared against MBRPE_Page_Cache_Dropin::DROPIN_VERSION.
 if ( ! defined( 'MBRPE_DROPIN_VERSION' ) ) {
-	define( 'MBRPE_DROPIN_VERSION', '2.3.3' );
+	define( 'MBRPE_DROPIN_VERSION', '2.3.5' );
 }
 
 // Cache-key algorithm version. Must match MBRPE_Page_Cache::KEY_ALGO.
@@ -940,6 +940,23 @@ function mbrpe_cache_member_serve( $copy, $member, $config ) {
 	exit;
 }
 
+/** Mirror MBRPE_Cache_Probe::report() without loading WordPress or emitting a public header. */
+function mbrpe_cache_probe_hit( $root, $label ) {
+	$id = $_SERVER['HTTP_X_MBR_PROBE'] ?? '';
+	if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{32}$/D', $id ) || ! in_array( $label, array( 'HIT', 'STALE' ), true ) ) {
+		return;
+	}
+	$file = $root . '/locks/probe-' . hash( 'sha256', $id . ( $_SERVER['REQUEST_URI'] ?? '' ) ) . '.lock';
+	if ( is_link( $file ) || @filemtime( $file ) < time() - 15 ) {
+		return;
+	}
+	$fp = @fopen( $file, 'r+b' );
+	if ( $fp ) {
+		@fwrite( $fp, 'HIT' === $label ? 'H' : 'S' );
+		fclose( $fp );
+	}
+}
+
 /**
  * Emit a cached entry and stop.
  *
@@ -955,6 +972,9 @@ function mbrpe_cache_member_serve( $copy, $member, $config ) {
  * @return void
  */
 function mbrpe_cache_serve( $file, $mtime, $config, $label = 'HIT', $waited = 0.0 ) {
+	if ( ! empty( $config['proxy_revalidate'] ) ) {
+		header( 'Cache-Control: no-cache', false );
+	}
 	$debug = ! empty( $config['debug_header'] );
 
 	// Conditional GET. Cheapest possible hit: 304 and no body at all.
@@ -1004,6 +1024,9 @@ function mbrpe_cache_serve( $file, $mtime, $config, $label = 'HIT', $waited = 0.
 		exit;
 	}
 
+	if ( isset( $_SERVER['HTTP_X_MBR_PROBE'] ) ) {
+		mbrpe_cache_probe_hit( $config['cache_dir'], $label );
+	}
 	// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile -- WP_Filesystem does not exist yet.
 	readfile( $serve );
 	exit;

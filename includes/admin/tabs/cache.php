@@ -46,8 +46,8 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 		</div>
 	<?php endif; ?>
 
-	<p><a class="button" href="?page=mbr-performance&amp;tab=dashboard#mbrpe-inspector"><?php esc_html_e( 'Inspect a URL', 'mbr-performance' ); ?></a>
-	<a class="button" href="?page=mbr-performance&amp;tab=dashboard#mbrpe-purges"><?php esc_html_e( 'Purge history', 'mbr-performance' ); ?></a></p>
+	<p><a class="button" href="?page=mbr-performance&amp;tab=overview#mbrpe-inspector"><?php esc_html_e( 'Inspect a URL', 'mbr-performance' ); ?></a>
+	<a class="button" href="?page=mbr-performance&amp;tab=overview#mbrpe-purges"><?php esc_html_e( 'Purge history', 'mbr-performance' ); ?></a></p>
 
 	<!-- ================= STATUS ================= -->
 	<div class="mbr-performance-section">
@@ -86,8 +86,11 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 							/* translators: 1: human time diff, 2: reason */
 							esc_html__( '%1$s ago (%2$s)', 'mbr-performance' ),
 							esc_html( human_time_diff( (int) $last['time'] ) ),
-							esc_html( ! empty( $last['reason'] ) ? ( $reasons[ $last['reason'] ] ?? $last['reason'] ) : __( 'manual', 'mbr-performance' ) )
+							esc_html( ! empty( $last['reason'] ) ? ( $reasons[ $last['reason'] ] ?? $reasons['other'] ) : __( 'manual', 'mbr-performance' ) )
 						);
+						if ( isset( $last['source'] ) ) {
+							echo '<br>' . esc_html( MBRPE_Purge_Source::describe( $last ) );
+						}
 					} else {
 						esc_html_e( 'Never', 'mbr-performance' );
 					}
@@ -258,11 +261,20 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 			</tr>
 			<tr>
 				<th scope="row">
+					<label for="cache_proxy_revalidate"><?php esc_html_e( 'Hosting Proxy Compatibility', 'mbr-performance' ); ?></label>
+				</th>
+				<td>
+					<input type="checkbox" name="mbrpe_options[cache][proxy_revalidate]" id="cache_proxy_revalidate" value="1" <?php checked( ! empty( $cache['proxy_revalidate'] ) ); ?>>
+					<p class="description"><?php esc_html_e( 'Enable if a hosting cache keeps serving an old page after MBR is cleared. Requests revalidation of public HTML so visits can reach MBR. This may reduce CDN and hosting cache hits. After saving, clear the hosting page cache once, then use Preload Now.', 'mbr-performance' ); ?></p>
+				</td>
+			</tr>
+			<tr>
+				<th scope="row">
 					<label for="cache_signature"><?php esc_html_e( 'Add HTML Signature', 'mbr-performance' ); ?></label>
 				</th>
 				<td>
 					<input type="checkbox" name="mbrpe_options[cache][signature]" id="cache_signature" value="1" <?php checked( ! empty( $cache['signature'] ) ); ?>>
-					<p class="description"><?php esc_html_e( 'Appends an HTML comment recording when the page was cached. Visible in view-source only.', 'mbr-performance' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Shows the cache timestamp in the HTML source after a successful write and on subsequent cache hits. An older copy at your host can hide this signature.', 'mbr-performance' ); ?></p>
 				</td>
 			</tr>
 		</table>
@@ -401,10 +413,10 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 				</td>
 			</tr>
 			<tr id="mbrpe-preload-errors-row" <?php echo empty( $preload_status['errors'] ) ? 'style="display:none;"' : ''; ?>>
-				<td><strong><?php esc_html_e( 'Recent problems', 'mbr-performance' ); ?></strong></td>
+				<td><strong><?php esc_html_e( 'Recent skips and failures', 'mbr-performance' ); ?></strong></td>
 				<td><ul id="mbrpe-preload-errors" style="margin:0;">
 					<?php foreach ( $preload_status['errors'] as $preload_error ) : ?>
-						<li><code style="font-size:11px;"><?php echo esc_html( $preload_error['url'] ); ?></code> — <?php echo esc_html( $preload_error['message'] ); ?></li>
+						<li><code><?php echo esc_html( $preload_error['url'] ); ?></code> — <?php echo esc_html( $preload_error['message'] ); ?></li>
 					<?php endforeach; ?>
 				</ul></td>
 			</tr>
@@ -453,7 +465,6 @@ if ( isset( $_GET['mbrpe_cache_result'] ) ) { // phpcs:ignore WordPress.Security
 			list.textContent = '';
 			( s.errors || [] ).forEach( function ( e ) {
 				var li = document.createElement( 'li' ), code = document.createElement( 'code' );
-				code.style.fontSize = '11px';
 				code.textContent = e.url;
 				li.appendChild( code );
 				li.appendChild( document.createTextNode( ' — ' + e.message ) );
