@@ -60,7 +60,7 @@ final class MBRPE_Dashboard {
 	}
 
 	/** Check an anonymous URL without an HTTP request or a change to the live request. */
-	public static function inspect( $url, $config ) {
+	public static function inspect( $url, $config, $fingerprint_limit = 0 ) {
 		$invalid = array( 'error' => __( 'Enter a full URL under this site’s home address, without credentials or a fragment.', 'mbr-performance' ) );
 		if ( ! is_string( $url ) || strlen( $url ) > 2048 || preg_match( '/[\x00-\x20\x7f\\\\]/', $url ) ) {
 			return $invalid;
@@ -121,6 +121,15 @@ final class MBRPE_Dashboard {
 				$row['size']    = $info['size'];
 				$row['time']    = $info['mtime'];
 				$row['expires'] = $expires;
+				// Only the anonymous Inspector asks for a bounded fingerprint. Never
+				// read a member copy, a mobile variant or a path rejected by metadata().
+				if ( $fingerprint_limit > 0 && '' === $suffix && 'fresh' === $row['state']
+					&& $info['size'] > 0 && $info['size'] <= $fingerprint_limit ) {
+					$html = @file_get_contents( $file, false, null, 0, $info['size'] + 1 );
+					if ( false !== $html && strlen( $html ) === $info['size'] ) {
+						$row['digest'] = hash( 'sha256', $html );
+					}
+				}
 			}
 			$gzip = self::metadata( $root, $file . '.gz' );
 			$row['gzip'] = $gzip ? size_format( $gzip['size'] ) : __( 'Missing', 'mbr-performance' );

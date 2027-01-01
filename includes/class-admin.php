@@ -45,7 +45,6 @@ class MBRPE_Admin {
      * Constructor
      */
     private function __construct() {
-        add_action( 'admin_bar_menu', array( $this, 'add_toolbar_menu' ), 100 );
         add_action( 'admin_menu', array( $this, 'add_hidden_admin_page' ) );
         add_action( 'admin_init', array( $this, 'register_settings' ) );
         add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_assets' ) );
@@ -125,10 +124,19 @@ class MBRPE_Admin {
         add_action( 'wp_ajax_mbrpe_dismiss_wc_migration_notice', array( $this, 'ajax_dismiss_wc_migration_notice' ) );
     }
 
-    /**
-     * Add toolbar menu
-     */
-    public function add_toolbar_menu( $wp_admin_bar ) {
+    /** Keep the last action reachable on short screens and at high browser zoom. */
+    public static function toolbar_styles() {
+        if ( current_user_can( 'manage_options' ) ) {
+            wp_add_inline_style(
+                'admin-bar',
+                '#wpadminbar #wp-admin-bar-mbr-performance > .ab-sub-wrapper{max-height:calc(100vh - 56px);max-height:calc(100dvh - 56px);overflow-y:auto}' .
+                '#wpadminbar #wp-admin-bar-mbr-performance-cache-actions{border-top:1px solid rgba(127,127,127,.55)}'
+            );
+        }
+    }
+
+    /** Show the five Overview shortcuts and a separate group for available cache actions. */
+    public static function add_toolbar_menu( $wp_admin_bar ) {
         if ( ! current_user_can( 'manage_options' ) ) {
             return;
         }
@@ -142,19 +150,22 @@ class MBRPE_Admin {
             ),
         ) );
         
-        // Add submenu items for each tab — the same list, in the same order,
-        // as the tab row on the settings screen, so the two can't drift apart
-        // again (Server and Diagnostics were missing from this menu).
+        // Keep this list short even when new tools are added to the sidebar.
         $tabs = self::get_tab_labels();
-
-        foreach ( $tabs as $tab => $label ) {
+        foreach ( array( 'dashboard', 'audit', 'smart', 'score', 'conflicts' ) as $tab ) {
             $wp_admin_bar->add_node( array(
                 'parent' => 'mbr-performance',
                 'id'     => 'mbr-performance-' . $tab,
-                'title'  => $label,
+                'title'  => $tabs[ $tab ],
                 'href'   => admin_url( 'admin.php?page=mbr-performance&tab=' . $tab ),
             ) );
         }
+
+        $wp_admin_bar->add_group( array(
+            'id'     => 'mbr-performance-cache-actions',
+            'parent' => 'mbr-performance',
+            'meta'   => array( 'class' => 'ab-sub-secondary' ),
+        ) );
     }
     
     /**
@@ -376,6 +387,7 @@ class MBRPE_Admin {
             'purge_all_on_edit',
             'debug_header',
             'signature',
+            'proxy_revalidate',
             'cache_query_strings',
             'members',
         );
@@ -1079,7 +1091,7 @@ class MBRPE_Admin {
         // Enqueue styles
         wp_enqueue_style(
             'mbr-performance-admin',
-            MBRPE_PLUGIN_URL . 'assets/css/admin.css',
+            MBRPE_PLUGIN_URL . 'assets/css/admin-ui.css',
             array(),
             MBRPE_VERSION
         );
@@ -1093,7 +1105,7 @@ class MBRPE_Admin {
         // Enqueue scripts - Using clean rebuilt version
         wp_enqueue_script(
             'mbr-performance-admin',
-            MBRPE_PLUGIN_URL . 'assets/js/admin-clean.js',
+            MBRPE_PLUGIN_URL . 'assets/js/admin-ui.js',
             array( 'jquery' ),
             MBRPE_VERSION,
             true
@@ -1138,6 +1150,58 @@ class MBRPE_Admin {
         // Both the new slug (v1.11.0+) and the legacy v1.10.0 slug are
         // accepted so any bookmarked URLs continue to work.
         $current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : 'dashboard';
+        if ( in_array( $current_tab, array( 'dashboard', 'actions', 'assistant', 'reports' ), true ) ) {
+            wp_enqueue_style( 'mbrpe-command', MBRPE_PLUGIN_URL . 'assets/css/command.css', array(), MBRPE_VERSION );
+            $deps = array();
+            if ( 'assistant' === $current_tab ) {
+                wp_enqueue_script( 'mbrpe-lab-probe', MBRPE_PLUGIN_URL . 'assets/js/lab-probe.js', array(), MBRPE_VERSION, true );
+                $deps[] = 'mbrpe-lab-probe';
+            }
+            wp_enqueue_script( 'mbrpe-command', MBRPE_PLUGIN_URL . 'assets/js/command.js', $deps, MBRPE_VERSION, true );
+            if ( 'reports' === $current_tab ) { wp_enqueue_media(); }
+        }
+        if ( in_array( $current_tab, MBRPE_Cache_Intelligence::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-db-manager', MBRPE_PLUGIN_URL . 'assets/css/db-manager.css', array(), MBRPE_VERSION );
+            // Give changed dashboard builds distinct paths even when a cache ignores ?ver.
+            $build = 'cache-intelligence-4.1.3';
+            wp_enqueue_style( 'mbrpe-ci', MBRPE_PLUGIN_URL . 'assets/css/' . $build . '.css', array( 'mbrpe-db-manager' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-ci', MBRPE_PLUGIN_URL . 'assets/js/' . $build . '.js', array(), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_DB_Manager::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-db-manager', MBRPE_PLUGIN_URL . 'assets/css/db-manager.css', array(), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-db-manager', MBRPE_PLUGIN_URL . 'assets/js/db-manager.js', array(), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Vitals::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-vitals', MBRPE_PLUGIN_URL . 'assets/css/vitals.css', array(), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-lab-probe', MBRPE_PLUGIN_URL . 'assets/js/lab-probe.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-vitals', MBRPE_PLUGIN_URL . 'assets/js/vitals.js', array( 'mbrpe-lab-probe' ), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Asset_Lab::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-server', MBRPE_PLUGIN_URL . 'assets/css/server.css', array(), MBRPE_VERSION );
+            wp_enqueue_style( 'mbrpe-asset-lab', MBRPE_PLUGIN_URL . 'assets/css/asset-lab.css', array( 'mbrpe-server' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-lab-probe', MBRPE_PLUGIN_URL . 'assets/js/lab-probe.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-asset-lab', MBRPE_PLUGIN_URL . 'assets/js/asset-lab.js', array( 'mbrpe-lab-probe' ), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Server::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-server', MBRPE_PLUGIN_URL . 'assets/css/server.css', array( 'mbr-performance-admin' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-server', MBRPE_PLUGIN_URL . 'assets/js/server.js', array(), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Media::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-media', MBRPE_PLUGIN_URL . 'assets/css/media.css', array( 'mbr-performance-admin' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-media', MBRPE_PLUGIN_URL . 'assets/js/media.js', array(), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Third_Party::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-third', MBRPE_PLUGIN_URL . 'assets/css/third.css', array( 'mbr-performance-admin' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-lab-probe', MBRPE_PLUGIN_URL . 'assets/js/lab-probe.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-lab-report', MBRPE_PLUGIN_URL . 'assets/js/lab-report.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-third', MBRPE_PLUGIN_URL . 'assets/js/third.js', array( 'mbrpe-lab-probe','mbrpe-lab-report' ), MBRPE_VERSION, true );
+        }
+        if ( in_array( $current_tab, MBRPE_Lab::TABS, true ) ) {
+            wp_enqueue_style( 'mbrpe-lab', MBRPE_PLUGIN_URL . 'assets/css/lab.css', array( 'mbr-performance-admin' ), MBRPE_VERSION );
+            wp_enqueue_script( 'mbrpe-lab-probe', MBRPE_PLUGIN_URL . 'assets/js/lab-probe.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-lab-report', MBRPE_PLUGIN_URL . 'assets/js/lab-report.js', array(), MBRPE_VERSION, true );
+            wp_enqueue_script( 'mbrpe-lab', MBRPE_PLUGIN_URL . 'assets/js/lab.js', array( 'mbrpe-lab-probe', 'mbrpe-lab-report' ), MBRPE_VERSION, true );
+        }
         if ( in_array( $current_tab, array( 'orphaned-media', 'orphaned-images' ), true ) ) {
             wp_enqueue_script(
                 'mbr-performance-orphaned-media',
@@ -1192,8 +1256,8 @@ class MBRPE_Admin {
         $options = mbrpe()->get_options();
         
         ?>
-        <div class="wrap mbr-performance-wrap">
-            <h1><?php echo esc_html( get_admin_page_title() ); ?></h1>
+        <div class="wrap mbr-performance-wrap mbr-v3">
+            <h1><?php echo esc_html( get_admin_page_title() ); ?> <span class="mbr-release"><?php echo esc_html( 'v' . MBRPE_VERSION ); ?></span></h1>
             
             <?php
             // Notices from a save that switched the object cache on or off,
@@ -1222,10 +1286,58 @@ class MBRPE_Admin {
             
             <?php $this->render_doctor_nudge(); ?>
 
-            <?php $this->render_tabs(); ?>
+            <div class="mbr-shell">
+                <?php $this->render_tabs(); ?>
+                <div class="mbr-panel"><?php $this->render_panel( $options ); ?></div>
+            </div>
+        </div>
+        <?php
+    }
+
+    private function render_panel( $options ) {
+        if ( in_array( $this->current_tab, MBRPE_Cache_Intelligence::TABS, true ) ) {
+            MBRPE_Cache_Intelligence::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_DB_Manager::TABS, true ) ) {
+            MBRPE_DB_Manager::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Vitals::TABS, true ) ) {
+            MBRPE_Vitals::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Asset_Lab::TABS, true ) ) {
+            MBRPE_Asset_Lab::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Server::TABS, true ) ) {
+            MBRPE_Server::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Media::TABS, true ) ) {
+            MBRPE_Media::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Third_Party::TABS, true ) ) {
+            MBRPE_Third_Party::render( $this->current_tab );
+            return;
+        }
+        if ( in_array( $this->current_tab, MBRPE_Lab::TABS, true ) ) {
+            MBRPE_Lab::render( $this->current_tab );
+            return;
+        }
+        if ( 'audit' === $this->current_tab ) {
+            MBRPE_Audit::render();
+            return;
+        }
+        if ( in_array( $this->current_tab, array( 'smart', 'score', 'conflicts' ), true ) ) {
+            MBRPE_Smart::render( $this->current_tab );
+            return;
+        }
+        ?>
             <?php if ( 'rum' === $this->current_tab && isset( $_GET['rum_scan'] ) ) :
                 MBRPE_RUM_Fixes::render_review();
-                echo '</div>';
                 return;
             endif; ?>
             <?php if ( 'rum' === $this->current_tab && isset( $_GET['rum_fix'] ) ) : ?>
@@ -1238,32 +1350,30 @@ class MBRPE_Admin {
             <?php endif; ?>
             <?php if ( 'doctor' === $this->current_tab ) :
                 $this->render_doctor_tab( $options );
-                echo '</div>';
                 return;
             endif; ?>
             <?php if ( 'assets' === $this->current_tab ) :
                 MBRPE_Asset_Manager::render();
-                echo '</div>';
                 return;
             endif; ?>
             <?php if ( 'guardian' === $this->current_tab ) :
                 MBRPE_Guardian::render();
-                echo '</div>';
                 return;
             endif; ?>
             <?php if ( 'intelligence' === $this->current_tab ) :
                 MBRPE_Intelligence::render();
-                echo '</div>';
                 return;
             endif; ?>
-            <?php if ( 'dashboard' === $this->current_tab ) :
+            <?php if ( in_array( $this->current_tab, array( 'dashboard', 'actions', 'assistant', 'reports' ), true ) ) :
+                MBRPE_Command_Centre::render( $this->current_tab );
+                return;
+            endif; ?>
+            <?php if ( 'overview' === $this->current_tab ) :
                 MBRPE_Dashboard::render();
-                echo '</div>';
                 return;
             endif; ?>
             <?php if ( 'history' === $this->current_tab ) :
                 MBRPE_Settings_History::render();
-                echo '</div>';
                 return;
             endif; ?>
             
@@ -1342,7 +1452,6 @@ class MBRPE_Admin {
                     </button>
                 </div>
             </form>
-        </div>
         <?php
     }
 
@@ -1377,14 +1486,69 @@ class MBRPE_Admin {
     }
 
     /**
-     * Settings tabs, in display order. Shared by the tab row and the
-     * toolbar menu.
+     * Complete settings labels, also used by the toolbar shortcuts.
      *
      * @return array slug => label
      */
     public static function get_tab_labels() {
         return array(
             'dashboard' => __( 'Dashboard', 'mbr-performance' ),
+            'actions' => __( 'Action Centre', 'mbr-performance' ),
+            'assistant' => __( 'Safe Optimisation Assistant', 'mbr-performance' ),
+            'reports' => __( 'Performance Reports', 'mbr-performance' ),
+            'overview' => __( 'Classic Dashboard', 'mbr-performance' ),
+            'audit' => __( 'Site-wide Audit', 'mbr-performance' ),
+            'smart' => __( 'Smart Optimisation', 'mbr-performance' ),
+            'score' => __( 'Performance Score', 'mbr-performance' ),
+            'conflicts' => __( 'Conflict Manager', 'mbr-performance' ),
+            'cache-dashboard' => __( 'Cache Dashboard', 'mbr-performance' ),
+            'cache-scan' => __( 'Site-wide Cache Inspector', 'mbr-performance' ),
+            'cache-detective' => __( 'Cache Bypass Detective', 'mbr-performance' ),
+            'cache-warming' => __( 'Intelligent Cache Warming', 'mbr-performance' ),
+            'cache-compare' => __( 'Cache Comparisons', 'mbr-performance' ),
+            'cache-doctor' => __( 'Cache Doctor', 'mbr-performance' ),
+            'db-dashboard' => __( 'Database Dashboard', 'mbr-performance' ),
+            'db-plugins' => __( 'Plugin Database Profiler', 'mbr-performance' ),
+            'db-autoload' => __( 'Autoload Intelligence', 'mbr-performance' ),
+            'db-orphans' => __( 'Orphaned Data Manager', 'mbr-performance' ),
+            'db-recovery' => __( 'Cleanup & Recovery', 'mbr-performance' ),
+            'db-doctor' => __( 'Database Doctor', 'mbr-performance' ),
+            'vitals' => __( 'Vitals Dashboard', 'mbr-performance' ),
+            'vitals-lcp' => __( 'LCP Intelligence', 'mbr-performance' ),
+            'vitals-inp' => __( 'INP Intelligence', 'mbr-performance' ),
+            'vitals-cls' => __( 'Layout Shift Inspector', 'mbr-performance' ),
+            'vitals-fixes' => __( 'Intelligent Fix Centre', 'mbr-performance' ),
+            'vitals-verify' => __( 'Fix Verification', 'mbr-performance' ),
+            'asset-dashboard' => __( 'Asset Dashboard', 'mbr-performance' ),
+            'asset-profiler' => __( 'Plugin Asset Profiler', 'mbr-performance' ),
+            'asset-unused' => __( 'Unused Asset Detector', 'mbr-performance' ),
+            'asset-critical' => __( 'Critical CSS Generator', 'mbr-performance' ),
+            'asset-deps' => __( 'Dependency Manager', 'mbr-performance' ),
+            'asset-sandbox' => __( 'Optimisation Sandbox', 'mbr-performance' ),
+            'server' => __( 'Server Dashboard', 'mbr-performance' ),
+            'server-plugins' => __( 'Plugin Profiler', 'mbr-performance' ),
+            'server-db' => __( 'Database Intelligence', 'mbr-performance' ),
+            'server-api' => __( 'External API Monitor', 'mbr-performance' ),
+            'server-cron' => __( 'WP-Cron & Tasks', 'mbr-performance' ),
+            'server-doctor' => __( 'Server Doctor', 'mbr-performance' ),
+            'media' => __( 'Media Dashboard', 'mbr-performance' ),
+            'media-scan' => __( 'Image Scanner', 'mbr-performance' ),
+            'media-visual' => __( 'Visual Optimiser', 'mbr-performance' ),
+            'media-responsive' => __( 'Responsive Images', 'mbr-performance' ),
+            'media-duplicates' => __( 'Duplicate Manager', 'mbr-performance' ),
+            'media-auto' => __( 'Automatic Optimisation', 'mbr-performance' ),
+            'third' => __( 'Overview', 'mbr-performance' ),
+            'third-scan' => __( 'Provider Scanner', 'mbr-performance' ),
+            'third-sim' => __( 'Impact Simulator', 'mbr-performance' ),
+            'third-scripts' => __( 'Script Delay Rules', 'mbr-performance' ),
+            'third-embeds' => __( 'Smart Embeds', 'mbr-performance' ),
+            'third-monitor' => __( 'Monitoring & Alerts', 'mbr-performance' ),
+            'lab' => __( 'Run a Test', 'mbr-performance' ),
+            'lab-waterfall' => __( 'Loading Waterfall', 'mbr-performance' ),
+            'lab-lcp' => __( 'LCP Inspector', 'mbr-performance' ),
+            'lab-shifts' => __( 'Layout Shift Inspector', 'mbr-performance' ),
+            'lab-compare' => __( 'Compare Tests', 'mbr-performance' ),
+            'lab-history' => __( 'Test History', 'mbr-performance' ),
             'intelligence' => __( 'Intelligence', 'mbr-performance' ),
             'guardian' => __( 'Guardian', 'mbr-performance' ),
             'doctor' => __( 'Doctor', 'mbr-performance' ),
@@ -1396,7 +1560,7 @@ class MBRPE_Admin {
             'fonts' => __( 'Fonts', 'mbr-performance' ),
             'preloading' => __( 'Preloading', 'mbr-performance' ),
             'lazy-loading' => __( 'Lazy Loading', 'mbr-performance' ),
-            'database' => __( 'Database', 'mbr-performance' ),
+            'database' => __( 'Database settings', 'mbr-performance' ),
             'webp' => __( 'WebP / AVIF', 'mbr-performance' ),
             'server-headers' => __( 'Server', 'mbr-performance' ),
             'diagnostics' => __( 'Diagnostics', 'mbr-performance' ),
@@ -1408,19 +1572,8 @@ class MBRPE_Admin {
     }
 
     private function render_tabs() {
-        $tabs = self::get_tab_labels();
-        
-        echo '<h2 class="nav-tab-wrapper">';
-        foreach ( $tabs as $tab => $label ) {
-            $active = $this->current_tab === $tab ? ' nav-tab-active' : '';
-            printf(
-                '<a href="?page=mbr-performance&tab=%s" class="nav-tab%s">%s</a>',
-                esc_attr( $tab ),
-                esc_attr( $active ),
-                esc_html( $label )
-            );
-        }
-        echo '</h2>';
+        $active = $this->current_tab;
+        require MBRPE_PLUGIN_DIR . 'includes/admin/tabs/navigation.php';
     }
 
     /**
@@ -1936,6 +2089,7 @@ class MBRPE_Admin {
             }
         }
         
+        MBRPE_DB_Manager::log( 'Direct · Trim revisions', (int) $deleted );
         // translators: %d = number of revisions deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d excess revisions.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -1969,6 +2123,7 @@ class MBRPE_Admin {
         global $wpdb;
         $deleted = $wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE post_id NOT IN (SELECT ID FROM {$wpdb->posts})" );
         
+        MBRPE_DB_Manager::log( 'Direct · Delete orphan post metadata', (int) $deleted );
         // translators: %d = number of orphaned post meta entries deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d orphaned post meta entries.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2002,6 +2157,7 @@ class MBRPE_Admin {
         global $wpdb;
         $deleted = $wpdb->query( "DELETE FROM {$wpdb->commentmeta} WHERE comment_id NOT IN (SELECT comment_ID FROM {$wpdb->comments})" );
         
+        MBRPE_DB_Manager::log( 'Direct · Delete orphan comment metadata', (int) $deleted );
         // translators: %d = number of orphaned comment meta entries deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d orphaned comment meta entries.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2035,6 +2191,7 @@ class MBRPE_Admin {
         global $wpdb;
         $deleted = $wpdb->query( "DELETE FROM {$wpdb->term_relationships} WHERE object_id NOT IN (SELECT ID FROM {$wpdb->posts})" );
         
+        MBRPE_DB_Manager::log( 'Direct · Delete orphan relationships', (int) $deleted );
         // translators: %d = number of orphaned relationships deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d orphaned relationships.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2068,6 +2225,7 @@ class MBRPE_Admin {
         global $wpdb;
         $deleted = $wpdb->query( "DELETE FROM {$wpdb->termmeta} WHERE term_id NOT IN (SELECT term_id FROM {$wpdb->terms})" );
         
+        MBRPE_DB_Manager::log( 'Direct · Delete orphan term metadata', (int) $deleted );
         // translators: %d = number of orphaned term meta entries deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d orphaned term meta entries.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2114,6 +2272,7 @@ class MBRPE_Admin {
             $deleted++;
         }
         
+        MBRPE_DB_Manager::log( 'Direct · Delete expired transients', (int) $deleted );
         // translators: %d = number of expired transients deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d expired transients.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2131,6 +2290,7 @@ class MBRPE_Admin {
         global $wpdb;
         $deleted = $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_%'" );
         
+        MBRPE_DB_Manager::log( 'Direct · Delete all transients', (int) $deleted );
         // translators: %d = number of transients deleted.
         wp_send_json_success( array( 'message' => sprintf( __( 'Deleted %d transients.', 'mbr-performance' ), $deleted ) ) );
     }
@@ -2155,6 +2315,7 @@ class MBRPE_Admin {
             $optimized++;
         }
         
+        MBRPE_DB_Manager::log( 'Direct · Optimise tables', (int) $optimized );
         // translators: %d = number of database tables optimized.
         wp_send_json_success( array( 'message' => sprintf( __( 'Optimized %d tables.', 'mbr-performance' ), $optimized ) ) );
     }
@@ -2193,6 +2354,7 @@ class MBRPE_Admin {
         foreach ( $all as $table ) {
             foreach ( $prefixes as $prefix ) {
                 if ( '' !== $prefix && 0 === strpos( $table, $prefix ) ) {
+                    if ( is_multisite() && preg_match( '/^\d+_/', substr( $table, strlen( $prefix ) ) ) ) { continue; }
                     $owned[] = $table;
                     break;
                 }
@@ -2250,6 +2412,7 @@ class MBRPE_Admin {
             }
         }
         
+        MBRPE_DB_Manager::log( 'Direct · Convert tables to InnoDB', (int) $converted );
         if ( $converted === 0 && empty( $errors ) ) {
             wp_send_json_success( array( 'message' => __( 'No MyISAM tables found. All tables are already InnoDB.', 'mbr-performance' ) ) );
         } elseif ( ! empty( $errors ) ) {
@@ -2287,6 +2450,7 @@ class MBRPE_Admin {
             $repaired++;
         }
         
+        MBRPE_DB_Manager::log( 'Direct · Repair tables', (int) $repaired );
         // translators: %d = number of database tables repaired.
         wp_send_json_success( array( 'message' => sprintf( __( 'Checked and repaired %d tables.', 'mbr-performance' ), $repaired ) ) );
     }

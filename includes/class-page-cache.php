@@ -647,6 +647,9 @@ class MBRPE_Page_Cache {
 		header( 'Content-Type: text/html; charset=UTF-8' );
 		header( 'Last-Modified: ' . gmdate( 'D, d M Y H:i:s', $mtime ) . ' GMT' );
 		header( 'Vary: Accept-Encoding' );
+		if ( isset( $_SERVER['HTTP_X_MBR_PROBE'] ) ) {
+			MBRPE_Cache_Probe::report( 'P' );
+		}
 		if ( $this->debug_header() ) {
 			header( 'X-MBR-Cache: HIT-PHP' );
 			header( 'X-MBR-Cache-Age: ' . max( 0, time() - $mtime ) );
@@ -1064,8 +1067,17 @@ class MBRPE_Page_Cache {
 			return;
 		}
 
+		if ( isset( $_SERVER['HTTP_X_MBR_PROBE'] ) && ! is_user_logged_in() ) {
+			MBRPE_Cache_Probe::report( 'M' );
+		}
 		if ( $this->debug_header() ) {
 			header( 'X-MBR-Cache: ' . ( is_user_logged_in() ? 'MISS-MEMBER' : 'MISS' ) );
+		}
+
+		// Ask the hosting layer to revalidate public HTML, without replacing
+		// privacy directives from WordPress or other plugins. Also covers PHP hits.
+		if ( ! empty( $this->options['proxy_revalidate'] ) && ! is_user_logged_in() && ! headers_sent() ) {
+			header( 'Cache-Control: no-cache', false );
 		}
 
 		// WordPress already knows this is a 404, and a 404 is only stored when
@@ -1082,8 +1094,8 @@ class MBRPE_Page_Cache {
 	/**
 	 * Buffer callback — the last thing to touch the HTML before it goes out.
 	 *
-	 * ALWAYS returns $buffer unchanged. Caching is a side effect; if anything at
-	 * all goes wrong here the visitor must still get their page.
+	 * Only a completed, successful write can add the optional signature.
+	 * Cache-only filters never change the rendering visitor's page.
 	 *
 	 * @since 2.3.0 Releases the drop-in's stampede lock on the final call.
 	 * @param string $buffer Finished page HTML.
@@ -1091,15 +1103,33 @@ class MBRPE_Page_Cache {
 	 * @return string
 	 */
 	public function buffer_callback( $buffer, $phase = PHP_OUTPUT_HANDLER_FINAL ) {
-		$stored = $this->store( $buffer );
-
-		// A mid-page ob_flush() calls this early with part of the page; only
-		// the final call settles whether this request stored anything.
-		if ( $phase & PHP_OUTPUT_HANDLER_FINAL ) {
-			self::release_lock( $stored );
+		// Never turn a discarded buffer or the tail of a streamed response
+		// into a complete page. A fallback hit also cleans our empty buffer.
+		if ( ! ( $phase & PHP_OUTPUT_HANDLER_FINAL ) || ( $phase & PHP_OUTPUT_HANDLER_CLEAN ) ) {
+			if ( '' !== $buffer || ( $phase & PHP_OUTPUT_HANDLER_FINAL ) ) {
+				$this->buffering = false;
+				self::release_lock( false );
+			}
+			return $buffer;
 		}
 
-		return $buffer;
+		$signature = '';
+		$stored    = $this->store( $buffer, $signature );
+		self::release_lock( $stored );
+		if ( ! $stored || '' === $signature || is_user_logged_in() || is_feed() ) {
+			return $buffer;
+		}
+		// Do not change the byte count of a response that has been framed
+		// by another component, or whose headers are already on the wire.
+		if ( headers_sent() ) {
+			return $buffer;
+		}
+		foreach ( headers_list() as $header ) {
+			if ( preg_match( '/^(?:Content-Length|Content-Encoding|ETag|Content-MD5):/i', $header ) ) {
+				return $buffer;
+			}
+		}
+		return $buffer . $signature;
 	}
 
 	/**
@@ -1107,9 +1137,10 @@ class MBRPE_Page_Cache {
 	 *
 	 * @since 2.3.0 Split out of buffer_callback().
 	 * @param string $buffer Finished page HTML.
+	 * @param string $signature Optional footer shared with the first response.
 	 * @return bool Whether an entry was written.
 	 */
-	private function store( $buffer ) {
+	private function store( $buffer, &$signature ) {
 		if ( ! $this->is_storable( $buffer ) ) {
 			return false;
 		}
@@ -1141,7 +1172,8 @@ class MBRPE_Page_Cache {
 		}
 
 		if ( ! empty( $this->options['signature'] ) ) {
-			$html .= "\n<!-- Cached by MBR Performance on " . esc_html( gmdate( 'Y-m-d H:i:s' ) ) . ' UTC' . ( $member ? ' (member copy)' : '' ) . ' -->';
+			$signature = "\n<!-- Cached by MBR Performance on " . esc_html( gmdate( 'Y-m-d H:i:s' ) ) . ' UTC' . ( $member ? ' (member copy)' : '' ) . ' -->';
+			$html .= $signature;
 		}
 
 		if ( $member ) {
@@ -1260,6 +1292,12 @@ class MBRPE_Page_Cache {
 			return $this->skip( 'xmlrpc' );
 		}
 
+		// Confirm a comparison control only for a query the cache already rejects.
+		if ( 'mbrpe_ci_control=1' === ( $_SERVER['QUERY_STRING'] ?? '' )
+			&& false === self::query_key( MBRPE_Page_Cache_Dropin::build_config() ) ) {
+			return $this->skip( 'ci-control' );
+		}
+
 		// The de facto standard opt-out that themes and plugins set.
 		if ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) {
 			return $this->skip( 'DONOTCACHEPAGE' );
@@ -1339,7 +1377,10 @@ class MBRPE_Page_Cache {
 		 * @since 2.0.0
 		 * @param bool $cacheable Current decision.
 		 */
-		return (bool) apply_filters( 'mbrpe_cache_is_cacheable', true );
+		if ( ! apply_filters( 'mbrpe_cache_is_cacheable', true ) ) {
+			return $this->skip( 'filter' );
+		}
+		return true;
 	}
 
 	/**
@@ -1395,7 +1436,7 @@ class MBRPE_Page_Cache {
 			if ( 0 === stripos( $header, 'set-cookie:' ) ) {
 				return false;
 			}
-			if ( 0 === stripos( $header, 'cache-control:' ) && false !== stripos( $header, 'no-store' ) ) {
+			if ( 0 === stripos( $header, 'cache-control:' ) && preg_match( '/\b(?:private|no-store)\b/i', $header ) ) {
 				if ( '' === $member_nocache || strtolower( trim( substr( $header, 14 ) ) ) !== $member_nocache ) {
 					return false;
 				}
@@ -1424,6 +1465,9 @@ class MBRPE_Page_Cache {
 	 */
 	private function skip( $reason ) {
 		$this->skip_reason = $reason;
+		if ( isset( $_SERVER['HTTP_X_MBR_PROBE'] ) && ! is_user_logged_in() ) {
+			MBRPE_Cache_Probe::report( 'B' );
+		}
 
 		if ( $this->debug_header() && ! headers_sent() ) {
 			header( 'X-MBR-Cache: BYPASS' );
@@ -1512,6 +1556,9 @@ class MBRPE_Page_Cache {
 		 * @since 2.0.0
 		 * @param string $file Absolute path.
 		 */
+		if ( false !== get_transient( 'mbrpe_cache_stats' ) ) {
+			delete_transient( 'mbrpe_cache_stats' );
+		}
 		do_action( 'mbrpe_cache_stored', $file );
 
 		return true;
@@ -1606,12 +1653,13 @@ class MBRPE_Page_Cache {
 			@file_put_contents( $dir . '/index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		}
 
-		$marker   = '# MBRPE guard v' . self::GUARD_VERSION;
+		$recheck  = ! empty( mbrpe()->get_options( 'cache' )['proxy_revalidate'] );
+		$marker   = '# MBRPE guard v' . self::GUARD_VERSION . ( $recheck ? ' proxy-revalidate' : '' );
 		$htaccess = $dir . '/.htaccess';
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
 		$current = file_exists( $htaccess ) ? (string) @file_get_contents( $htaccess ) : ''; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		if ( false !== strpos( $current, $marker ) ) {
+		if ( false !== strpos( $current, $marker . "\n" ) ) {
 			return;
 		}
 
@@ -1648,6 +1696,14 @@ class MBRPE_Page_Cache {
 			. "</IfModule>\n";
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		// Scope this to MBR's own files. A root FilesMatch would affect
+		// unrelated static index.html documents elsewhere on this site.
+		if ( $recheck ) {
+			$rules .= "\n<IfModule mod_headers.c>\n"
+				. '    <FilesMatch "^index(-[A-Za-z0-9]+)*\.html(\.gz)?$">' . "\n"
+				. "        Header merge Cache-Control \"no-cache\"\n"
+				. "    </FilesMatch>\n</IfModule>\n";
+		}
 		@file_put_contents( $htaccess, $rules, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 	}
 
@@ -1926,7 +1982,7 @@ class MBRPE_Page_Cache {
 
 		$wp_admin_bar->add_node(
 			array(
-				'parent' => 'mbr-performance',
+				'parent' => 'mbr-performance-cache-actions',
 				'id'     => 'mbr-performance-purge-all',
 				'title'  => __( 'Purge Page Cache', 'mbr-performance' ),
 				'href'   => wp_nonce_url( admin_url( 'admin-post.php?action=mbrpe_purge_cache&scope=all' ), 'mbrpe_purge_cache' ),
@@ -1934,11 +1990,17 @@ class MBRPE_Page_Cache {
 		);
 
 		// "Purge this page" only makes sense while looking at a front-end URL.
-		if ( ! is_admin() && ! is_404() ) {
-			$current = home_url( add_query_arg( array() ) );
+		if ( ! is_admin() && ! is_404() && isset( $_SERVER['REQUEST_URI'] ) ) {
+			// REQUEST_URI already includes the site's subdirectory. The purge only needs the path.
+			$path = wp_parse_url( wp_unslash( $_SERVER['REQUEST_URI'] ), PHP_URL_PATH );
+			$base = rtrim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+			if ( ! is_string( $path ) || ( $path !== $base && 0 !== strpos( $path, $base . '/' ) ) ) {
+				return;
+			}
+			$current = rtrim( home_url(), '/' ) . substr( $path, strlen( $base ) );
 			$wp_admin_bar->add_node(
 				array(
-					'parent' => 'mbr-performance',
+					'parent' => 'mbr-performance-cache-actions',
 					'id'     => 'mbr-performance-purge-url',
 					'title'  => __( 'Purge This Page', 'mbr-performance' ),
 					'href'   => wp_nonce_url(

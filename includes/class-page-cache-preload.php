@@ -817,7 +817,9 @@ class MBRPE_Page_Cache_Preload {
 				if ( ! empty( $state['changed'] ) && $now >= (int) $state['changed_after'] ) {
 					reset( $state['changed'] );
 					$url    = (string) key( $state['changed'] );
+					$started_at = microtime( true );
 					$result = self::warm( $url, $config, true );
+					$result['elapsed_ms'] = (int) round( 1000 * ( microtime( true ) - $started_at ) );
 
 					self::update_state(
 						function ( $s ) use ( $url, $result ) {
@@ -826,7 +828,7 @@ class MBRPE_Page_Cache_Preload {
 							if ( 'cached' === $result['outcome'] ) {
 								$s['changed_done'] = (int) $s['changed_done'] + 1;
 								$s['changed_last'] = time();
-							} elseif ( 'failed' === $result['outcome'] ) {
+							} elseif ( '' !== $result['message'] ) {
 								$s = self::note_error( $s, $url, $result['message'] );
 							}
 							$s['tick'] = time();
@@ -905,7 +907,9 @@ class MBRPE_Page_Cache_Preload {
 					}
 
 					$url    = (string) $queue[ $offset ];
+					$started_at = microtime( true );
 					$result = self::warm( $url, $config, false );
+					$result['elapsed_ms'] = (int) round( 1000 * ( microtime( true ) - $started_at ) );
 					$fails  = $result['unreachable'] ? $fails + 1 : 0;
 					$streak = $fails;
 
@@ -916,7 +920,7 @@ class MBRPE_Page_Cache_Preload {
 							}
 							$s['offset'] = max( (int) $s['offset'], $offset + 1 );
 							$s['counts'][ $result['outcome'] ] = (int) $s['counts'][ $result['outcome'] ] + 1;
-							if ( 'failed' === $result['outcome'] ) {
+							if ( '' !== $result['message'] ) {
 								$s = self::note_error( $s, $url, $result['message'] );
 							}
 
@@ -974,7 +978,11 @@ class MBRPE_Page_Cache_Preload {
 	 * @return void
 	 */
 	private static function pause( $result, $settings, $deadline ) {
-		if ( empty( $result['requested'] ) || $settings['pause'] <= 0 ) {
+		if ( empty( $result['requested'] ) ) {
+			return;
+		}
+		$settings['pause'] = (int) apply_filters( 'mbrpe_preload_delay_ms', $settings['pause'], $result['elapsed_ms'] ?? 0 );
+		if ( $settings['pause'] <= 0 ) {
 			return;
 		}
 		$left = $deadline - microtime( true );
@@ -1026,8 +1034,7 @@ class MBRPE_Page_Cache_Preload {
 			// What counts is whether the page is now in the cache, not whether
 			// the response reached us intact: a connection that fails after the
 			// server has finished still leaves the page stored.
-			clearstatcache( true, $file );
-			if ( is_file( $file ) ) {
+			if ( self::is_fresh( $file, $ttl ) ) {
 				$result['outcome'] = 'cached';
 				continue;
 			}
@@ -1040,11 +1047,25 @@ class MBRPE_Page_Cache_Preload {
 				$retry = self::try_other_styles( $url, $mobile, 25, 0 );
 				if ( null !== $retry ) {
 					$response = $retry;
-					clearstatcache( true, $file );
-					if ( is_file( $file ) ) {
+					if ( self::is_fresh( $file, $ttl ) ) {
 						$result['outcome'] = 'cached';
 						continue;
 					}
+				}
+			}
+
+			// A hosting HIT may contain an old MBR MISS (or even a HIT for a
+			// file removed since). Ask SiteGround for one direct render of the
+			// same public page. Never replay visitor cookies or trust its HTML.
+			if ( self::retry_proxy( $url, $response ) ) {
+				$args = self::request_args( self::current_style(), $mobile, 25, 0 );
+				$args['cookies'] = array( 'wpSGCacheBypass' => '1' );
+				$args['headers']['Cache-Control'] = 'no-cache';
+				$args['headers']['Pragma'] = 'no-cache';
+				$response = wp_remote_get( $url, $args );
+				if ( self::is_fresh( $file, $ttl ) ) {
+					$result['outcome'] = 'cached';
+					continue;
 				}
 			}
 
@@ -1069,13 +1090,38 @@ class MBRPE_Page_Cache_Preload {
 				return $result;
 			}
 
-			// A 200 that was not stored: excluded, deferred by Used CSS while
-			// it generates, or the page set a cookie.
+			// A 200 alone never proves that the file was populated.
 			$result['outcome'] = 'skipped';
+			if ( MBRPE_Cache_Probe::proxy_hit( $response ) ) {
+				$result['message'] = __( 'Hosting cache hit. No fresh MBR file. Clear the hosting page cache once and check Hosting Proxy Compatibility.', 'mbr-performance' );
+			} elseif ( 'BYPASS' === strtoupper( (string) wp_remote_retrieve_header( $response, 'x-mbr-cache' ) ) ) {
+				$reason = MBRPE_Cache_Probe::reason( wp_remote_retrieve_header( $response, 'x-mbr-cache-reason' ) );
+				$result['message'] = __( 'MBR bypassed this response.', 'mbr-performance' ) . ( $reason ? ' ' . $reason : '' );
+			} elseif ( wp_remote_retrieve_header( $response, 'set-cookie' ) || ! empty( $response['cookies'] ) || preg_match( '/\b(private|no-store)\b/i', (string) wp_remote_retrieve_header( $response, 'cache-control' ) ) ) {
+				$result['message'] = __( 'The response sets a cookie or requests privacy. MBR did not store it.', 'mbr-performance' );
+			} else {
+				$result['message'] = __( 'HTTP 200 without a fresh MBR file. Check Cache Bypass Detective and cache folder permissions.', 'mbr-performance' );
+			}
 			return $result;
 		}
 
 		return $result;
+	}
+
+	/** Only retry a successful hosting HIT on our own origin, with no redirects. */
+	private static function retry_proxy( $url, $response ) {
+		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return false;
+		}
+		$layer = wp_remote_retrieve_header( $response, 'x-proxy-cache' );
+		if ( ! is_string( $layer ) || 'HIT' !== strtoupper( trim( $layer ) ) ) {
+			return false;
+		}
+		$parts = wp_parse_url( $url );
+		$home  = wp_parse_url( home_url( '/' ) );
+		return $parts && $home && self::same_site( $url ) && ! isset( $parts['user'] ) && ! isset( $parts['pass'] )
+			&& ! isset( $parts['query'] ) && ! isset( $parts['fragment'] )
+			&& $parts['scheme'] === $home['scheme'] && ( $parts['port'] ?? null ) === ( $home['port'] ?? null );
 	}
 
 	/**
@@ -1294,6 +1340,9 @@ class MBRPE_Page_Cache_Preload {
 					size_format( strlen( (string) wp_remote_retrieve_body( $response ) ) ),
 					number_format_i18n( $elapsed, 2 )
 				);
+				if ( MBRPE_Cache_Probe::proxy_hit( $response ) ) {
+					$detail .= ' ' . __( 'Hosting cache hit. This test did not reach the MBR writer.', 'mbr-performance' );
+				}
 			}
 
 			$rows[] = array(
@@ -1338,7 +1387,7 @@ class MBRPE_Page_Cache_Preload {
 	private static function is_fresh( $file, $ttl ) {
 		clearstatcache( true, $file );
 		$mtime = @filemtime( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		return $mtime && ( $ttl <= 0 || ( $mtime + $ttl ) >= time() );
+		return $mtime && is_file( $file ) && is_readable( $file ) && @filesize( $file ) > 0 && ( $ttl <= 0 || ( $mtime + $ttl ) >= time() );
 	}
 
 	// =====================================================================
@@ -1670,6 +1719,16 @@ class MBRPE_Page_Cache_Preload {
 	// Control
 	// =====================================================================
 
+	/** Start a normal fill-gaps pass without replacing another administrator's work. */
+	public static function start_if_idle() {
+		if ( ! self::is_active() ) { return false; }
+		$started = self::update_state( static function ( $state ) {
+			return self::has_work( $state ) ? null : self::begin_full( $state, 'preload-now', 0 );
+		} );
+		if ( $started ) { self::kick(); }
+		return (bool) $started;
+	}
+
 	/**
 	 * AJAX: Preload Now, Stop, and the status poll on the Cache tab.
 	 *
@@ -1922,13 +1981,22 @@ class MBRPE_Page_Cache_Preload {
 	 * Take the worker lock, so only one batch runs at a time.
 	 *
 	 * A MySQL named lock: atomic, released automatically if the process dies.
-	 * Where the database has none (SQLite), a worker that ticked within the
+	 * SQLite uses a site option. For other drivers without locks a tick in the
 	 * last 30 seconds is taken to hold it.
 	 *
 	 * @return bool
 	 */
 	private static function lock() {
 		global $wpdb;
+		// SQLite integration can translate GET_LOCK into a literal expression.
+		if ( defined( 'DB_ENGINE' ) && 'sqlite' === DB_ENGINE ) {
+			$key = 'mbrpe_preload_worker_lock';
+			$held = (int) get_option( $key );
+			if ( $held && $held < time() - 180 ) { delete_option( $key ); }
+			if ( ! add_option( $key, time(), '', false ) ) { return false; }
+			self::$lock_kind = 'sqlite';
+			return true;
+		}
 
 		$suppress = $wpdb->suppress_errors( true );
 		$got      = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', self::lock_name() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -1958,6 +2026,9 @@ class MBRPE_Page_Cache_Preload {
 	 */
 	private static function unlock() {
 		global $wpdb;
+		if ( 'sqlite' === self::$lock_kind ) {
+			delete_option( 'mbrpe_preload_worker_lock' );
+		}
 		if ( 'db' === self::$lock_kind ) {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::lock_name() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}

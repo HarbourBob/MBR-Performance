@@ -1,13 +1,12 @@
 <?php
 /**
  * Critical CSS (XL): hand-pasted, per-context critical CSS with full-sheet
- * async fallback.
+ * async fallback. Exact-page browser candidates use the same delivery hooks.
  *
  * The admin pastes critical CSS — produced by a proper viewport-aware external
  * generator — into per-context slots (front page, single, shop, …). On each
  * front-end request the most specific matching slot is inlined in the head and
- * the original stylesheets are deferred. Generation is deliberately external;
- * this module only stores, resolves and applies.
+ * the original stylesheets are deferred. The browser generator supplies separate exact-page rules.
  *
  * This is an XL-only feature: it is never present in the wp.org build.
  *
@@ -51,6 +50,13 @@ class MBRPE_Critical_CSS {
         return self::$instance;
     }
 
+    private $generated = array();
+
+    public function use_generated( $sheets ) {
+        $this->generated = $sheets;
+        $this->attach();
+    }
+
     private function __construct() {
         $css = $this->css_opts();
 
@@ -60,6 +66,10 @@ class MBRPE_Critical_CSS {
             return;
         }
 
+        $this->attach();
+    }
+
+    private function attach() {
         // Priority 0: resolve before Used CSS (template_redirect, pri 1) and
         // before Async/Combine fire, so the arbitration signal is ready.
         add_action( 'template_redirect', array( $this, 'resolve' ), 0 );
@@ -92,6 +102,11 @@ class MBRPE_Critical_CSS {
             return;
         }
 
+        if ( $this->generated ) {
+            // Emit each candidate in place, immediately before its own deferred link.
+            $this->css = true;
+            return;
+        }
         $css   = $this->css_opts();
         $slots = isset( $css['critical_slots'] ) && is_array( $css['critical_slots'] ) ? $css['critical_slots'] : array();
         if ( empty( $slots ) ) {
@@ -160,7 +175,7 @@ class MBRPE_Critical_CSS {
 
         $css  = $this->css_opts();
         $skip = ! isset( $css['critical_skip_logged_in'] ) ? true : (bool) $css['critical_skip_logged_in'];
-        if ( $skip && is_user_logged_in() ) {
+        if ( $skip && is_user_logged_in() && ! MBRPE_Asset_Trial::active() ) {
             return false;
         }
 
@@ -275,7 +290,7 @@ class MBRPE_Critical_CSS {
      * Inline the resolved critical CSS early in <head>.
      */
     public function inline_critical() {
-        if ( ! $this->has_css() || self::is_builder_context() ) {
+        if ( $this->generated || ! $this->has_css() || self::is_builder_context() ) {
             return;
         }
         $css = self::sanitise_css( $this->css );
@@ -334,6 +349,17 @@ class MBRPE_Critical_CSS {
             esc_attr( $media )
         );
 
+        if ( $this->generated ) {
+            $sheet = $this->generated[ $handle ] ?? null;
+            if ( ! $sheet || ! in_array( $media, array( 'all', 'screen' ), true )
+                || preg_match( '/integrity|crossorigin|onload|disabled|nonce=|alternate/i', $tag )
+                || $sheet['stamp'] !== MBRPE_Asset_Trial::stamp( $href ) ) {
+                return $tag;
+            }
+            MBRPE_Asset_Trial::record( 'generated', $handle );
+            $deferred = '<style media="' . esc_attr( $media ) . '" data-mbr-critical="' . esc_attr( $handle ) . '">'
+                . self::sanitise_css( $sheet['css'] ) . '</style>' . $deferred;
+        }
         return $deferred;
     }
 

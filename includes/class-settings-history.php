@@ -39,6 +39,24 @@ final class MBRPE_Settings_History {
         return is_array( $entries ) ? $entries : array();
     }
 
+    private static $reserved = '';
+
+    // Smart Optimisation requires a durable restore point before committing changes.
+    public static function reserve( $settings ) {
+        if ( ! self::allowed() || ! is_array( $settings ) || ! $settings ) { return ''; }
+        $id = wp_generate_uuid4();
+        $entries = array( $id => array(
+            'time' => time(), 'user' => get_current_user_id(), 'version' => MBRPE_VERSION, 'settings' => $settings,
+        ) ) + self::entries();
+        if ( ! update_option( self::OPTION, array_slice( $entries, 0, self::LIMIT, true ), false ) ) { return ''; }
+        self::$reserved = $id;
+        return $id;
+    }
+
+    public static function release() {
+        self::$reserved = '';
+    }
+
     public static function record( $old, $new ) {
         if ( ! is_array( $old ) || ! is_array( $new ) || $old == $new || ! current_user_can( 'manage_options' ) ) {
             return;
@@ -47,6 +65,12 @@ final class MBRPE_Settings_History {
             update_option( 'mbrpe_using_network_defaults', false );
         }
         $entries = self::entries();
+        $id = self::$reserved;
+        if ( $id && isset( $entries[ $id ] ) && $entries[ $id ]['settings'] === $old ) {
+            MBRPE_Impact_Tracker::record( $id, $entries[ $id ]['time'], $old, $new, self::differences( $old, $new ) );
+            self::release();
+            return;
+        }
         $entry   = array(
             'time'     => time(),
             'user'     => get_current_user_id(),
@@ -64,6 +88,12 @@ final class MBRPE_Settings_History {
     // Bind the confirmation to the exact site, snapshot and current configuration.
     private static function action( $id, $current ) {
         return 'mbrpe_restore_' . get_current_blog_id() . '_' . $id . '_' . hash( 'sha256', serialize( $current ) );
+    }
+
+    /** Reuse the original restore handler and its site, snapshot and settings-bound nonce. */
+    public static function restore_nonce( $id ) {
+        return self::allowed() && isset( self::entries()[ $id ] )
+            ? wp_create_nonce( self::action( $id, get_option( 'mbrpe_options', array() ) ) ) : '';
     }
 
     public static function handle_restore() {

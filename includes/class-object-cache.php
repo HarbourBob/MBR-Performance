@@ -848,7 +848,7 @@ class MBRPE_Object_Cache {
 		}
 		$wp_admin_bar->add_node(
 			array(
-				'parent' => 'mbr-performance',
+				'parent' => 'mbr-performance-cache-actions',
 				'id'     => 'mbr-performance-object-cache-flush',
 				'title'  => __( 'Flush Object Cache', 'mbr-performance' ),
 				'href'   => self::flush_url(),

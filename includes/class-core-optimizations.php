@@ -801,6 +801,10 @@ class MBRPE_Core_Optimizations {
      * @return string
      */
     public function remove_query_strings( $src ) {
+        // The admin must fetch the matching CSS and JavaScript after an upgrade.
+        if ( is_admin() ) {
+            return $src;
+        }
         if ( strpos( $src, '?ver=' ) !== false ) {
             $src = remove_query_arg( 'ver', $src );
         }

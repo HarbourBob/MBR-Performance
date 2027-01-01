@@ -62,7 +62,7 @@ final class MBRPE_Guardian_Scan {
         $code = wp_remote_retrieve_response_code( $response );
         $html = wp_remote_retrieve_body( $response );
         $header = strtoupper( (string) wp_remote_retrieve_header( $response, 'x-mbr-cache' ) );
-        if ( preg_match( '/^(HIT|MISS|BYPASS)(?:-|$)/', $header, $match ) ) {
+        if ( ! MBRPE_Cache_Probe::proxy_hit( $response ) && preg_match( '/^(HIT|MISS|BYPASS)(?:-|$)/', $header, $match ) ) {
             $row['cache'] = $match[1];
         }
         if ( 200 !== (int) $code ) {
@@ -71,12 +71,13 @@ final class MBRPE_Guardian_Scan {
             $row['error'] = __( 'Expected an HTML document of at most 2 MiB.', 'mbr-performance' );
         } else {
             $row['metrics']['response'] = $ms;
+            if ( isset( MBRPE_Guardian::config()['limits']['images'] ) ) { $row['metrics']['images'] = 0; }
             self::assets( $row, $url, $html );
         }
         return $row;
     }
 
-    private static function assets( &$row, $url, $html ) {
+    public static function assets( &$row, $url, $html, $audit = false, $public = true ) {
         if ( ! class_exists( 'DOMDocument' ) ) {
             $row['error'] = __( 'Enable PHP DOM to inspect page assets.', 'mbr-performance' );
             return;
@@ -87,7 +88,10 @@ final class MBRPE_Guardian_Scan {
             return;
         }
         $xpath = new DOMXPath( $dom );
+        if ( $public ) { MBRPE_Media_Pages::markup( $xpath,$url ); }
+        $row['third'] = MBRPE_Third_Insights::html( $xpath );
         $assets = array();
+        $evidence = $audit ? new MBRPE_Audit_Evidence() : null;
         $metrics = array( 'bytes' => strlen( $html ), 'js' => 0, 'css' => 0, 'requests' => 1 );
         $nodes = $xpath->query( '//script|//style|//link[@href]|//img[@src]|//iframe[@src]' );
         $origin = substr( $url, 0, -strlen( wp_parse_url( $url, PHP_URL_PATH ) ) );
@@ -101,6 +105,7 @@ final class MBRPE_Guardian_Scan {
             $src = trim( $node->getAttribute( 'link' === $tag ? 'href' : 'src' ) );
             if ( '' === $src && $type ) {
                 $metrics[ $type ] += strlen( $node->textContent );
+                if ( $audit ) { $evidence->asset( $type, '', strlen( $node->textContent ), true ); }
             }
             if ( '' === $src || '#' === $src[0] || preg_match( '~^(?!https?:)[a-z][a-z0-9+.-]*:~i', $src ) ) {
                 continue;
@@ -114,6 +119,7 @@ final class MBRPE_Guardian_Scan {
             }
             $src = explode( '#', $src, 2 )[0];
             if ( isset( $assets[ $src ] ) ) {
+                if ( $audit && 'img' === $tag ) { $evidence->image( $node, $src, '', false ); }
                 continue;
             }
             $assets[ $src ] = true;
@@ -123,15 +129,19 @@ final class MBRPE_Guardian_Scan {
                 $file = MBRPE_CSS_Optimizations::url_to_path( $src, array( 'js', 'mjs', 'css', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'avif', 'ico' ) );
             }
             $size = $file ? @filesize( $file ) : false;
+            if ( $audit && $type ) { $evidence->asset( $type, $src, $size, 0 === strpos( $src, $origin . '/' ) ); }
+            if ( $audit && 'img' === $tag ) { $evidence->image( $node, $src, $file, $size ); }
             if ( false === $size ) {
                 ++$row['missing'];
                 continue;
             }
+            if ( 'img' === $tag && isset( $row['metrics']['images'] ) ) { $row['metrics']['images'] += $size; }
             $metrics['bytes'] += $size;
             if ( $type ) {
                 $metrics[ $type ] += $size;
             }
         }
+        if ( $audit ) { $row['audit'] = $evidence->result(); }
         $row['metrics'] += $metrics;
     }
 }

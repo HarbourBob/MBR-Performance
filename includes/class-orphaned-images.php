@@ -377,7 +377,7 @@ class MBRPE_Orphaned_Images {
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $sql = "SELECT ID FROM {$wpdb->posts}
-                WHERE post_type = 'attachment'
+                WHERE post_type = 'attachment' AND post_status <> 'mbrpe-hold'
                   AND {$mime_sql}
                 ORDER BY ID ASC";
 
@@ -971,6 +971,7 @@ class MBRPE_Orphaned_Images {
 
         $table = self::table_name();
 
+        if ( 'mbrpe-hold' === get_post_field( 'post_status', $attachment_id ) ) { return new WP_Error( 'media_hold', 'In Media Intelligence recovery.' ); }
         // Confirm a candidate row exists for this attachment.
         $row = $wpdb->get_row(
             $wpdb->prepare(

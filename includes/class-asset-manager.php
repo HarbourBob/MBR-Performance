@@ -72,7 +72,7 @@ final class MBRPE_Asset_Manager {
             return '';
         }
         $params = $_GET;
-        unset( $params['mbrpe_asset_scan'], $params['mbrpe_asset_preview'], $params['mbrpe_doctor'] );
+        unset( $params['mbrpe_smart'], $params['mbrpe_asset_scan'], $params['mbrpe_asset_preview'], $params['mbrpe_doctor'] );
         if ( $params ) {
             // The shared cache treats tracking links as the canonical page. Apply the same rules.
             $ignored = MBRPE_Page_Cache_Dropin::ignored_qs( mbrpe()->get_options( 'cache' ) );
@@ -87,7 +87,7 @@ final class MBRPE_Asset_Manager {
     /** Called after the normal builder exclusions. Resolve conditional tags only after WP_Query. */
     public static function init() {
         $path = self::request_path();
-        if ( $path && ( isset( $_GET['mbrpe_asset_scan'] ) || isset( $_GET['mbrpe_asset_preview'] ) || isset( self::rules()[ $path ] ) ) ) {
+        if ( $path && ( MBRPE_Asset_Trial::active() || isset( $_GET['mbrpe_asset_scan'] ) || isset( $_GET['mbrpe_asset_preview'] ) || isset( self::rules()[ $path ] ) ) ) {
             add_action( 'wp', array( __CLASS__, 'start' ), 0 );
         } else {
             self::modules();
@@ -116,6 +116,12 @@ final class MBRPE_Asset_Manager {
                 add_action( 'wp_footer', array( __CLASS__, 'preview_bar' ), 9999 );
             } else {
                 self::$rule = self::rules()[ $path ]['rule'] ?? array();
+            }
+            if ( MBRPE_Asset_Trial::active() ) {
+                self::$rule = MBRPE_Asset_Trial::overlay( self::$rule );
+            }
+            if ( ! self::$probe && ! empty( self::$rule['generated'] ) && ! MBRPE_Asset_Trial::sensitive() ) {
+                MBRPE_Critical_CSS::instance()->use_generated( self::$rule['generated'] );
             }
             if ( self::$probe || self::$preview ) {
                 if ( ! defined( 'DONOTCACHEPAGE' ) ) {
@@ -159,7 +165,7 @@ final class MBRPE_Asset_Manager {
     }
 
     /** Store only source paths and dependency names. No inline code, credentials or URL parameters. */
-    private static function describe( $handle, $asset, $registry, $kind, $required ) {
+    public static function describe( $handle, $asset, $registry, $kind, $required, $weigh = false ) {
         $src = (string) $asset->src;
         if ( $src && '/' !== $src[0] && ! preg_match( '~^[a-z][a-z0-9+.-]*:~i', $src ) ) {
             $src = rtrim( $registry->base_url ?? home_url(), '/' ) . '/' . $src;
@@ -188,7 +194,7 @@ final class MBRPE_Asset_Manager {
             $reason = __( 'Required by', 'mbr-performance' ) . ' ' . implode( ', ', array_slice( $required, 0, 5 ) );
         }
         $bytes = null;
-        if ( self::$probe && $file && ! $external ) {
+        if ( ( self::$probe || $weigh ) && $file && ! $external ) {
             $origin = rtrim( home_url( '/' ), '/' );
             $origin = substr( $origin, 0, strlen( $origin ) - strlen( (string) wp_parse_url( $origin, PHP_URL_PATH ) ) );
             $local = MBRPE_CSS_Optimizations::url_to_path( $origin . $path, array( 'js', 'mjs', 'css' ) );
@@ -232,8 +238,11 @@ final class MBRPE_Asset_Manager {
             if ( self::$probe && count( self::$found[ $kind ] ?? array() ) < self::MAX_ASSETS ) {
                 self::$found[ $kind ][ $handle ] = $item;
             }
-            if ( self::$probe || $item['reason'] || $item['signature'] !== $expected ) {
+            if ( self::$probe || $item['reason'] || $item['signature'] !== $expected
+                || ( isset( self::$rule['guarded'][ $kind ][ $handle ] ) && MBRPE_Asset_Trial::blocked( $handle, $item ) ) ) {
                 $keep[] = $handle;
+            } elseif ( isset( self::$rule['guarded'][ $kind ][ $handle ] ) ) {
+                MBRPE_Asset_Trial::record( $kind, $handle );
             }
         }
         return $keep;
@@ -279,7 +288,7 @@ final class MBRPE_Asset_Manager {
 
     /** Only accept handles from this user's scan or a rule already saved on this path. */
     public static function proposal( $input, $current, $inventory ) {
-        $rule = array();
+        $rule = array_intersect_key( (array) $current, array( 'generated' => true ) );
         foreach ( self::switches() as $section => $fields ) {
             foreach ( $fields as $key => $label ) {
                 $value = $input['toggle'][ $key ] ?? null;
@@ -309,6 +318,10 @@ final class MBRPE_Asset_Manager {
                     return false;
                 }
             }
+        }
+        foreach ( $current['guarded'] ?? array() as $kind => $handles ) {
+            $keep = array_intersect_key( $handles, $rule[ $kind ] ?? array() );
+            if ( $keep ) { $rule['guarded'][ $kind ] = $keep; }
         }
         return $rule;
     }

@@ -414,6 +414,11 @@ class MBRPE_Performance_Doctor {
 			);
 		}
 
+		return $this->analyse_html( $url, $html, $include_field );
+	}
+
+	/** Reuse a fetched document for the wizard without another network request. */
+	public function analyse_html( $url, $html, $include_field = false ) {
 		$xpath    = $this->build_xpath( $html );
 		$blocking = $this->find_render_blocking( $xpath );
 		$images   = $this->find_images( $xpath );
@@ -944,9 +949,9 @@ class MBRPE_Performance_Doctor {
 
 		$dominant = 'none';
 		if ( $css_count || $js_count ) {
-			if ( $js_bytes > $css_bytes * 1.2 ) {
+			if ( ! $css_count || $js_bytes > $css_bytes * 1.2 ) {
 				$dominant = 'js';
-			} elseif ( $css_bytes > $js_bytes * 1.2 ) {
+			} elseif ( ! $js_count || $css_bytes > $js_bytes * 1.2 ) {
 				$dominant = 'css';
 			} else {
 				$dominant = 'balanced';

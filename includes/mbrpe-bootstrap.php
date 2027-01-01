@@ -145,6 +145,39 @@ class MBRPE {
         require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian-scan.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-asset-manager.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-smart-analysis.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-smart-preview.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-smart.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-third-insights.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-asset-trial.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-db-audit.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-db-recovery.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-cache-probe.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-cache-intelligence.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-command-centre.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-command-analysis.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-command-report.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-db-manager.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-vitals.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-vitals-test.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-asset-lab.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-server.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-server-probe.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-server-database.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-server-cron.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-media.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-media-image.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-media-duplicates.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-media-queue.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-media-pages.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-third-party.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-third-front.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-lab.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-lab-history.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-audit-evidence.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-audit-store.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-audit-report.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-audit.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-guardian-report.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-settings-history.php';
         
@@ -255,6 +288,7 @@ class MBRPE {
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-dropin.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-rules.php';
+        require_once MBRPE_PLUGIN_DIR . 'includes/class-purge-source.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-purge.php';
         require_once MBRPE_PLUGIN_DIR . 'includes/class-page-cache-preload.php';
 
@@ -304,10 +338,28 @@ class MBRPE {
         add_action( 'add_option_mbrpe_options', array( $this, 'forget_options' ), 0 );
         add_action( 'update_option_mbrpe_options', array( $this, 'forget_options' ), 0 );
         MBRPE_Guardian::register();
+        MBRPE_Media::register();
+        MBRPE_Cache_Intelligence::register();
+        MBRPE_Command_Centre::register();
+        MBRPE_DB_Manager::register();
+        MBRPE_Vitals::register();
+        MBRPE_Asset_Lab::register();
+        MBRPE_Server::register();
+        add_action( 'wp_ajax_mbrpe_third', array( 'MBRPE_Third_Party', 'ajax' ) );
+        MBRPE_Audit::register();
+        add_action( 'wp_ajax_mbrpe_lab', array( 'MBRPE_Lab', 'ajax' ) );
+        add_action( 'admin_post_mbrpe_smart', array( 'MBRPE_Smart', 'handle' ) );
+        if ( isset( $_GET['mbrpe_smart'] ) ) {
+            add_action( 'init', array( 'MBRPE_Smart_Preview', 'activate' ), 1 );
+        }
         add_action( 'admin_post_mbrpe_assets', array( 'MBRPE_Asset_Manager', 'handle' ) );
         add_action( 'upgrader_process_complete', array( 'MBRPE_Impact_Tracker', 'upgraded' ), 10, 2 );
         add_action( 'update_option_mbrpe_options', array( 'MBRPE_RUM_Progress', 'prune' ), 6, 2 );
         
+        // The toolbar also appears on public pages. Register its parent before the cache actions.
+        add_action( 'admin_bar_menu', array( 'MBRPE_Admin', 'add_toolbar_menu' ), 99 );
+        add_action( 'admin_bar_init', array( 'MBRPE_Admin', 'toolbar_styles' ) );
+
         // Initialize admin
         if ( is_admin() ) {
             MBRPE_Admin::instance();
@@ -832,6 +884,8 @@ class MBRPE {
 
         MBRPE_Core_Optimizations::instance();
         MBRPE_Asset_Manager::init();
+        MBRPE_Media::frontend();
+        add_action( 'wp', array( 'MBRPE_Third_Front', 'start' ), 5 );
         MBRPE_Used_CSS::instance();
         MBRPE_Used_CSS_Mode_B::instance();
         if ( class_exists( 'MBRPE_Critical_CSS' ) ) {
@@ -1047,6 +1101,7 @@ class MBRPE {
                 'purge_all_on_edit'   => false,
                 'debug_header'        => true,
                 'signature'           => false,
+                'proxy_revalidate'    => false,
                 'cache_query_strings' => false,
                 // Per-member copies for logged-in members (2.3.2). Off by default.
                 'members'             => false,
@@ -1107,10 +1162,17 @@ class MBRPE {
                 MBRPE_RUM::create_tables();
             }
         } else {
-            // Update - just update version number, preserve settings
+            // An interrupted deactivation may leave static pages with obsolete plugin URLs.
+            MBRPE_Page_Cache_Purge::purge_on_reactivation();
             update_option( 'mbrpe_version', MBRPE_VERSION );
         }
         
+        // Restore the optional report schedule following reactivation.
+        $digest = get_option( 'mbrpe_command_brand', array() )['schedule'] ?? 'off';
+        if ( in_array( $digest, array( 'daily', 'weekly' ), true ) && ! wp_next_scheduled( MBRPE_Command_Centre::CRON ) ) {
+            wp_schedule_event( time() + ( 'daily' === $digest ? DAY_IN_SECONDS : WEEK_IN_SECONDS ), $digest, MBRPE_Command_Centre::CRON );
+        }
+
         // Schedule database cleanup if needed
         if ( ! wp_next_scheduled( 'mbrpe_database_cleanup' ) ) {
             wp_schedule_event( time(), 'weekly', 'mbrpe_database_cleanup' );
@@ -1122,6 +1184,8 @@ class MBRPE {
         }
 
         MBRPE_Guardian::schedule();
+        MBRPE_Media_Queue::schedule_daily();
+        MBRPE_Audit::schedule();
         // Schedule the daily RUM aggregation cron.
         if ( class_exists( 'MBRPE_RUM' ) ) {
             MBRPE_RUM::schedule_cron();
@@ -1163,7 +1227,13 @@ class MBRPE {
         }
 
         // Clear scheduled events
+        MBRPE_Cache_Intelligence::stop();
+        MBRPE_Command_Centre::stop();
+        MBRPE_DB_Manager::stop();
         MBRPE_Guardian::stop();
+        MBRPE_Media_Queue::stop();
+        delete_option( MBRPE_Server_Cron::WINDOW );
+        MBRPE_Audit::stop();
         wp_clear_scheduled_hook( 'mbrpe_database_cleanup' );
         wp_clear_scheduled_hook( 'mbrpe_orphan_purge' );
         wp_clear_scheduled_hook( 'mbrpe_third_party_refresh' );
@@ -1245,11 +1315,12 @@ class MBRPE {
             }
         }
         
-        if ( ! empty( $section ) && isset( $this->options[ $section ] ) ) {
-            return $this->options[ $section ];
+        $effective = MBRPE_Smart_Preview::overlay( $this->options );
+        if ( ! empty( $section ) && isset( $effective[ $section ] ) ) {
+            return $effective[ $section ];
         }
-        
-        return $this->options;
+
+        return $effective;
     }
 
     /**

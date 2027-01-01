@@ -398,9 +398,11 @@ class MBRPE_RUM {
         $wpdb->query( "DROP TABLE IF EXISTS {$agg}" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
         $wpdb->query( "DROP TABLE IF EXISTS {$lim}" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
         delete_option( 'mbrpe_rum_db_version' );
+        delete_option( 'mbrpe_vitals_checks' );
         delete_option( MBRPE_RUM_Progress::OPTION );
         delete_option( MBRPE_Impact_Tracker::OPTION );
         MBRPE_Guardian::clear_rum();
+        MBRPE_Command_Centre::clear_rum();
         delete_option( self::AGG_MAX_ID_OPTION );
     }
 
@@ -928,7 +930,7 @@ class MBRPE_RUM {
      * @return bool
      */
     private function is_builder_preview() {
-        if ( isset( $_GET['mbrpe_asset_scan'] ) || isset( $_GET['mbrpe_asset_preview'] ) ) {
+        if ( isset( $_GET['mbrpe_smart'] ) || isset( $_GET['mbrpe_asset_scan'] ) || isset( $_GET['mbrpe_asset_preview'] ) ) {
             return true;
         }
         // WordPress core post preview.
@@ -1661,6 +1663,26 @@ class MBRPE_RUM {
         return $by_day;
     }
 
+    /** Pool the same template distributions separately for each device class. */
+    public static function device_scores( $days ) {
+        global $wpdb;
+        $agg = self::agg_table();
+        $column = self::distribution_column();
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT device, metric, samples, good, ni, poor, p75, {$column}
+             FROM {$agg} WHERE scope = 'template' AND day BETWEEN %s AND %s",
+            self::start_day( max( 1, min( 90, (int) $days ) ) ), current_time( 'Y-m-d' )
+        ), ARRAY_A );
+        $devices = array();
+        foreach ( (array) $rows as $row ) {
+            $devices[ (int) $row['device'] ][] = $row;
+        }
+        foreach ( $devices as $id => $buckets ) {
+            $devices[ $id ] = self::rollup( $buckets, 'site' );
+        }
+        return $devices;
+    }
+
     public static function scorecard( $days = 28 ) {
         global $wpdb;
         $agg = self::agg_table();
@@ -1867,6 +1889,7 @@ class MBRPE_RUM {
         delete_option( MBRPE_RUM_Progress::OPTION );
         delete_option( MBRPE_Impact_Tracker::OPTION );
         MBRPE_Guardian::clear_rum();
+        MBRPE_Command_Centre::clear_rum();
         self::raw_count( true );
     }
 

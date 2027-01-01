@@ -6,6 +6,7 @@ final class MBRPE_Guardian_Report {
     public static function labels() {
         return array(
             'LCP' => 'LCP', 'INP' => 'INP', 'CLS' => 'CLS',
+            'images' => __( 'Image weight', 'mbr-performance' ),
             'bytes' => __( 'Page size', 'mbr-performance' ),
             'requests' => __( 'HTTP requests', 'mbr-performance' ),
             'response' => __( 'Response time', 'mbr-performance' ),
@@ -17,7 +18,7 @@ final class MBRPE_Guardian_Report {
         if ( null === $value ) {
             return '—';
         }
-        if ( in_array( $key, array( 'bytes', 'css', 'js' ), true ) ) {
+        if ( in_array( $key, array( 'bytes', 'images', 'css', 'js' ), true ) ) {
             return $value >= 1000000 ? number_format_i18n( $value / 1000000, 2 ) . ' MB' : number_format_i18n( $value / 1000, 1 ) . ' kB';
         }
         return 'requests' === $key ? number_format_i18n( $value ) : MBRPE_Intelligence::format( $key, $value );
@@ -61,7 +62,7 @@ final class MBRPE_Guardian_Report {
             foreach ( $pages as $path => $page ) {
                 if ( isset( $page['metrics'][ $key ] ) ) {
                     $values[ $path ] = $page['metrics'][ $key ];
-                    $partial = $partial || ( 'bytes' === $key && $page['missing'] );
+                    $partial = $partial || ( in_array( $key, array( 'bytes', 'images' ), true ) && $page['missing'] );
                 }
             }
             arsort( $values );
@@ -93,6 +94,7 @@ final class MBRPE_Guardian_Report {
         if ( 'failure' === $issue['type'] ) {
             return __( 'Check the public address, redirects and loopback access.', 'mbr-performance' );
         }
+        if ( 'images' === $issue['metric'] ) { return __( 'Compare local image widths and formats in Media Intelligence.', 'mbr-performance' ); }
         if ( 'cache' === $issue['type'] || 'response' === $issue['metric'] ) {
             return __( 'Check exclusions, recent purges and cache headers.', 'mbr-performance' );
         }

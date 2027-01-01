@@ -14,7 +14,9 @@ final class MBRPE_Intelligence {
 
     public static function sources() {
         return array(
+            'media'    => __( 'Media Intelligence', 'mbr-performance' ),
             'settings' => __( 'Settings saved', 'mbr-performance' ),
+            'smart'    => __( 'Smart Optimisation', 'mbr-performance' ),
             'fix'      => __( 'RUM fix applied', 'mbr-performance' ),
             'restore'  => __( 'Settings restored', 'mbr-performance' ),
             'reset'    => __( 'Settings reset', 'mbr-performance' ),
@@ -29,16 +31,33 @@ final class MBRPE_Intelligence {
         $alerts = array();
         $cache = '?page=mbr-performance&tab=cache';
         $full = 0;
+        $callers = array();
         foreach ( $purges as $purge ) {
             if ( 'all' === $purge['scope'] && $purge['time'] >= time() - HOUR_IN_SECONDS ) {
                 ++$full;
+                $source = $purge['source'] ?? array();
+                if ( in_array( $source['kind'] ?? '', array( 'direct', 'trace' ), true ) && ! empty( $source['id'] ) && is_string( $source['id'] ) ) {
+                    $key = ( empty( $source['mu'] ) ? 'plugin:' : 'mu:' ) . $source['id'];
+                    $callers[ $key ]['count'] = ( $callers[ $key ]['count'] ?? 0 ) + 1;
+                    $callers[ $key ]['source'] = $source;
+                }
             }
         }
         if ( $full >= 5 ) {
+            $detail = __( 'Review recurring triggers before starting another preload.', 'mbr-performance' );
+            $highest = 1;
+            foreach ( $callers as $caller ) {
+                if ( $caller['count'] <= $highest ) { continue; }
+                $name = MBRPE_Purge_Source::caller( $caller['source'] );
+                if ( $name ) {
+                    $highest = $caller['count'];
+                    $detail = sprintf( __( '%1$s appeared in %2$d of these purges. Check Purge history for direct requests and indirect involvement.', 'mbr-performance' ), $name, $highest );
+                }
+            }
             $alerts[] = array(
                 sprintf( __( '%d full cache purges in the past hour', 'mbr-performance' ), $full ),
-                __( 'Review recurring triggers before starting another preload.', 'mbr-performance' ),
-                '?page=mbr-performance&tab=dashboard#mbrpe-purges',
+                $detail,
+                '?page=mbr-performance&tab=overview#mbrpe-purges',
             );
         }
         $object = MBRPE_Object_Cache::settings();
@@ -159,7 +178,7 @@ final class MBRPE_Intelligence {
         }
         foreach ( $purges as $row ) {
             $events[] = array( $row['time'], sprintf( __( 'Purge · %1$s · %2$d HTML copies', 'mbr-performance' ),
-                $triggers[ $row['reason'] ] ?? $triggers['other'], $row['removed'] ), '?page=mbr-performance&tab=dashboard#mbrpe-purges' );
+                $triggers[ $row['reason'] ] ?? $triggers['other'], $row['removed'] ) . ' · ' . MBRPE_Purge_Source::describe( $row ), '?page=mbr-performance&tab=overview#mbrpe-purges' );
         }
         foreach ( MBRPE_Impact_Tracker::entries( MBRPE_Impact_Tracker::UPDATES ) as $row ) {
             $label = $names[ $row['type'] ] . ( empty( $row['name'] ) ? '' : ' · ' . $row['name'] );

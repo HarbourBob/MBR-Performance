@@ -93,7 +93,7 @@ class MBRPE_Page_Cache_Purge {
 		add_action( 'update_option_sidebars_widgets', array( __CLASS__, 'purge_all_widgets' ) );
 		add_action( 'activated_plugin', array( __CLASS__, 'purge_all_plugin' ) );
 		add_action( 'deactivated_plugin', array( __CLASS__, 'purge_all_plugin' ) );
-		add_action( 'upgrader_process_complete', array( __CLASS__, 'purge_all_upgrade' ) );
+		add_action( 'upgrader_process_complete', array( __CLASS__, 'purge_all_upgrade' ), 10, 2 );
 
 		foreach ( array( 'permalink_structure', 'blogname', 'blogdescription', 'home', 'siteurl', 'show_on_front', 'page_on_front', 'page_for_posts', 'posts_per_page', 'date_format', 'time_format' ) as $option ) {
 			add_action( 'update_option_' . $option, array( __CLASS__, 'purge_all_option' ) );
@@ -635,7 +635,6 @@ class MBRPE_Page_Cache_Purge {
 			$removed += self::purge_url( $url, $recursive, 'post-related' );
 		}
 
-		self::touch_last_purge( $reason );
 		self::record( 'related', $reason, $removed, 'publish' === $post->post_status ? $permalink : '', count( $seen ) );
 
 		/**
@@ -675,7 +674,6 @@ class MBRPE_Page_Cache_Purge {
 		}
 
 		if ( 'post-related' !== $reason ) {
-			self::touch_last_purge( $reason );
 			self::record( 'url', $reason, $removed, $url, 1 );
 		}
 
@@ -714,17 +712,35 @@ class MBRPE_Page_Cache_Purge {
 	}
 
 	/**
+	 * Renaming an active plugin folder can skip deactivation entirely.
+	 * Static hits can then keep serving script URLs from the old folder.
+	 * Activation runs after the usual initialisation hooks, so connect
+	 * the existing warmer before dispatching the normal purge event.
+	 */
+	public static function purge_on_reactivation() {
+		$root = MBRPE_Page_Cache::cache_dir();
+		if ( ! is_dir( $root . '/https' ) && ! is_dir( $root . '/http' ) ) {
+			return;
+		}
+		if ( ! MBRPE_Page_Cache::is_enabled() || is_link( $root . '/https' ) || is_link( $root . '/http' ) ) {
+			return;
+		}
+		MBRPE_Page_Cache_Preload::instance();
+		self::purge_all( 'plugin-toggled', array( MBRPE_PLUGIN_BASENAME ) );
+	}
+
+	/**
 	 * Purge every cached page on the site.
 	 *
 	 * @param string $reason Short label, recorded for the admin tab.
+	 * @param array  $affected Plugin basenames changed by a WordPress operation.
 	 * @return int Entries removed.
 	 */
-	public static function purge_all( $reason = 'manual' ) {
+	public static function purge_all( $reason = 'manual', $affected = array() ) {
 		$root = MBRPE_Page_Cache::cache_dir();
 		if ( ! is_dir( $root ) ) {
 			if ( MBRPE_Page_Cache::is_enabled() ) {
-				self::touch_last_purge( $reason );
-				self::record( 'all', $reason, 0 );
+				self::record( 'all', $reason, 0, '', 0, $affected );
 			}
 			return 0;
 		}
@@ -740,8 +756,7 @@ class MBRPE_Page_Cache_Purge {
 			}
 		}
 
-		self::touch_last_purge( $reason );
-		self::record( 'all', $reason, $removed );
+		self::record( 'all', $reason, $removed, '', 0, $affected );
 
 		/**
 		 * Fires after the whole page cache has been cleared.
@@ -775,6 +790,13 @@ class MBRPE_Page_Cache_Purge {
 			'customizer-saved' => __( 'Customiser saved', 'mbr-performance' ),
 			'menu-updated' => __( 'Menu changed', 'mbr-performance' ),
 			'widgets-updated' => __( 'Widgets changed', 'mbr-performance' ),
+			'plugin-activated' => __( 'Plugin activated', 'mbr-performance' ),
+			'plugin-deactivated' => __( 'Plugin deactivated', 'mbr-performance' ),
+			'plugin-update' => __( 'Plugin update', 'mbr-performance' ),
+			'plugin-install' => __( 'Plugin installation', 'mbr-performance' ),
+			'plugin-request' => __( 'Plugin request', 'mbr-performance' ),
+			'third-party' => __( 'Third-party rules changed', 'mbr-performance' ),
+			'media' => __( 'Media change', 'mbr-performance' ),
 			'plugin-toggled' => __( 'Plugin activated or deactivated', 'mbr-performance' ),
 			'update-installed' => __( 'Update installed', 'mbr-performance' ),
 			'site-option-changed' => __( 'Site settings changed', 'mbr-performance' ),
@@ -793,17 +815,25 @@ class MBRPE_Page_Cache_Purge {
 		);
 	}
 
-	private static function record( $scope, $reason, $removed, $url = '', $targets = 0 ) {
+	private static function record( $scope, $reason, $removed, $url = '', $targets = 0, $affected = array() ) {
 		if ( ! $removed && ! MBRPE_Page_Cache::is_enabled() ) {
+			self::touch_last_purge( $reason );
 			return;
 		}
+		$source = MBRPE_Purge_Source::capture( $reason, (array) $affected );
+		if ( 'manual' === $reason && 'direct' === $source['kind'] ) {
+			$reason = 'plugin-request';
+		}
 		$triggers = self::triggers();
+		$reason = is_string( $reason ) && isset( $triggers[ $reason ] ) ? $reason : 'other';
 		$path     = $url ? wp_parse_url( $url, PHP_URL_PATH ) : '';
-		$rows     = self::history();
+		self::touch_last_purge( $reason, $source );
+		$rows = self::history();
 		array_unshift( $rows, array(
 			'time'    => time(),
 			'scope'   => $scope,
-			'reason'  => is_string( $reason ) && isset( $triggers[ $reason ] ) ? $reason : 'other',
+			'reason'  => $reason,
+			'source'  => $source,
 			'removed' => (int) $removed,
 			'targets' => (int) $targets,
 			'path'    => $url ? wp_html_excerpt( $path ? $path : '/', 180, '...' ) : '',
@@ -826,11 +856,21 @@ class MBRPE_Page_Cache_Purge {
 	public static function purge_all_widgets() {
 		self::purge_all( 'widgets-updated' ); }
 	/** @return void */
-	public static function purge_all_plugin() {
-		self::purge_all( 'plugin-toggled' ); }
+	public static function purge_all_plugin( $plugin = '' ) {
+		$hook = current_filter();
+		$reason = 'activated_plugin' === $hook ? 'plugin-activated' : ( 'deactivated_plugin' === $hook ? 'plugin-deactivated' : 'plugin-toggled' );
+		self::purge_all( $reason, array( $plugin ) );
+	}
 	/** @return void */
-	public static function purge_all_upgrade() {
-		self::purge_all( 'update-installed' ); }
+	public static function purge_all_upgrade( $upgrader = null, $context = array() ) {
+		$affected = array();
+		$reason   = 'update-installed';
+		if ( 'plugin' === ( $context['type'] ?? '' ) ) {
+			$affected = (array) ( $context['plugins'] ?? $context['plugin'] ?? array() );
+			$reason   = 'install' === ( $context['action'] ?? '' ) ? 'plugin-install' : 'plugin-update';
+		}
+		self::purge_all( $reason, $affected );
+	}
 	/** @return void */
 	public static function purge_all_option() {
 		self::purge_all( 'site-option-changed' ); }
@@ -1075,14 +1115,16 @@ class MBRPE_Page_Cache_Purge {
 	 * Record when and why the cache was last purged.
 	 *
 	 * @param string $reason Reason label.
+	 * @param array|null $source Evidence recorded for this purge.
 	 * @return void
 	 */
-	private static function touch_last_purge( $reason = '' ) {
+	private static function touch_last_purge( $reason, $source = null ) {
 		update_option(
 			'mbrpe_cache_last_purge',
 			array(
 				'time'   => time(),
 				'reason' => $reason,
+				'source' => $source,
 			),
 			false
 		);

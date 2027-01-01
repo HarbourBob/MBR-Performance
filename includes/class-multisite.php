@@ -117,14 +117,14 @@ class MBRPE_Multisite {
 
         wp_enqueue_style(
             'mbr-performance-admin',
-            MBRPE_PLUGIN_URL . 'assets/css/admin.css',
+            MBRPE_PLUGIN_URL . 'assets/css/admin-ui.css',
             array(),
             MBRPE_VERSION
         );
 
         wp_enqueue_script(
             'mbr-performance-network-admin',
-            MBRPE_PLUGIN_URL . 'assets/js/admin-clean.js',
+            MBRPE_PLUGIN_URL . 'assets/js/admin-ui.js',
             array( 'jquery' ),
             MBRPE_VERSION,
             true

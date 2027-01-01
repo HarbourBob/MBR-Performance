@@ -30,7 +30,7 @@ class MBRPE_Page_Cache_Dropin {
 	/**
 	 * Contract version. Must match MBRPE_DROPIN_VERSION in the drop-in template.
 	 */
-	const DROPIN_VERSION = '2.3.3';
+	const DROPIN_VERSION = '2.3.5';
 
 	/**
 	 * Absolute path to the installed drop-in.
@@ -422,6 +422,7 @@ class MBRPE_Page_Cache_Dropin {
 			'vary_mobile'         => ! empty( $opts['vary_mobile'] ),
 			'trailing_slash'      => $trailing_slash,
 			'debug_header'        => ! empty( $opts['debug_header'] ),
+			'proxy_revalidate'    => ! empty( $opts['proxy_revalidate'] ),
 			'cache_query_strings' => ! empty( $opts['cache_query_strings'] ),
 			'mobile_agents'       => 'Mobile|Android|Silk/|Kindle|BlackBerry|Opera Mini|Opera Mobi|iPhone|iPod',
 			'scheme'              => self::canonical_scheme(),
@@ -757,6 +758,7 @@ class MBRPE_Page_Cache_Dropin {
 	public static function on_options_updated() {
 		// Force a rebuild: the memoised copy predates this save.
 		self::write_config( true );
+		MBRPE_Page_Cache::refresh_guard();
 
 		// If the operator just switched caching on, put the drop-in in place
 		// without making them find a second button.

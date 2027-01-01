@@ -64,7 +64,7 @@ class MBRPE_OPcache {
 		add_action( 'admin_post_mbrpe_opcache_reset', array( $this, 'handle_reset_request' ) );
 		add_action( 'admin_notices', array( $this, 'maybe_show_reset_notice' ) );
 		add_action( 'network_admin_notices', array( $this, 'maybe_show_reset_notice' ) );
-		add_action( 'admin_bar_menu', array( $this, 'admin_bar_menu' ), 101 );
+		add_action( 'admin_bar_menu', array( $this, 'admin_bar_menu' ), 102 );
 
 		// Core invalidates the installed directory after every upgrade from
 		// 6.2. Before that it does not, so on a validate_timestamps=0 host an
@@ -724,7 +724,7 @@ class MBRPE_OPcache {
 
 		$wp_admin_bar->add_node(
 			array(
-				'parent' => 'mbr-performance',
+				'parent' => 'mbr-performance-cache-actions',
 				'id'     => 'mbr-performance-opcache-reset',
 				'title'  => __( 'Flush OPcache', 'mbr-performance' ),
 				'href'   => self::reset_url(),

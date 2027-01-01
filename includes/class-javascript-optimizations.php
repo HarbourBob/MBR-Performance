@@ -218,7 +218,7 @@ class MBRPE_JavaScript_Optimizations {
      * @return string
      */
     public function filter_script_tag( $tag, $handle, $src ) {
-        if ( $this->should_skip() ) {
+        if ( 'mbrpe-third-runtime' === $handle || $this->should_skip() ) {
             return $tag;
         }
         if ( '' === $src || false === stripos( $tag, '<script' ) ) {

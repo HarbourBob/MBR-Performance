@@ -102,6 +102,11 @@ final class MBRPE_Guardian {
                 return 'invalid';
             }
         }
+        $image_mb = $input['image_mb'] ?? '';
+        if ( '' !== $image_mb ) {
+            if ( ! is_numeric( $image_mb ) || $image_mb < 0.001 || $image_mb > 1000 ) { return 'invalid'; }
+            $config['limits']['images'] = (int) round( $image_mb * 1000000 );
+        }
         foreach ( array(
             'frequency' => array( 'manual', 'daily', 'twicedaily' ),
             'sensitivity' => array( '10', '20', '30' ),
@@ -182,7 +187,12 @@ final class MBRPE_Guardian {
             $now = time();
             $run = array( 'time' => $now, 'scheduled' => $scheduled, 'pages' => array() );
             foreach ( $config['paths'] as $path ) {
-                $run['pages'][ $path ] = MBRPE_Guardian_Scan::check( $path, $now );
+                $page = MBRPE_Guardian_Scan::check( $path, $now );
+                if ( isset( $page['third'] ) ) {
+                    MBRPE_Third_Insights::record( $path, $page['third'] );
+                    unset( $page['third'] );
+                }
+                $run['pages'][ $path ] = $page;
             }
             $data = self::results();
             $previous = $data['runs'][0]['pages'] ?? array();
@@ -215,6 +225,7 @@ final class MBRPE_Guardian {
                 }
             }
             update_option( self::RESULTS, $data, false );
+            do_action( 'mbrpe_guardian_checked', $run['pages'] );
             return 'checked';
         } finally {
             delete_option( self::LOCK );
@@ -224,7 +235,7 @@ final class MBRPE_Guardian {
     /** Keep the original baseline while an incident is active. Dismissal ends on recovery. */
     public static function detect( $pages, $previous, $old, $config, $now ) {
         $issues = array();
-        $floors = array( 'LCP' => 100, 'INP' => 20, 'CLS' => 0.02, 'response' => 100, 'bytes' => 50000, 'requests' => 3, 'js' => 10000, 'css' => 5000 );
+        $floors = array( 'LCP' => 100, 'INP' => 20, 'CLS' => 0.02, 'response' => 100, 'bytes' => 50000, 'images' => 30000, 'requests' => 3, 'js' => 10000, 'css' => 5000 );
         foreach ( $pages as $path => $page ) {
             $prior = $previous[ $path ] ?? array();
             $add = static function ( $type, $metric, $before = null ) use ( &$issues, $path, $page, $old, $now ) {

@@ -148,6 +148,9 @@ class MBRPE_Database_Optimizations {
 
         $log['completed_at'] = current_time( 'mysql' );
         update_option( 'mbrpe_db_last_cleanup', $log, false );
+        if ( $log['actions'] ) {
+            MBRPE_DB_Manager::log( wp_doing_cron() ? 'Scheduled cleanup' : 'Manual cleanup', array_sum( $log['actions'] ), 0, $log['actions'] );
+        }
     }
 
     /**
