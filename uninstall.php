@@ -59,6 +59,26 @@ function mbrpe_uninstall_option_names() {
 		'mbrpe_intelligence_updates',
 		'mbrpe_guardian_config',
 		'mbrpe_asset_rules',
+		'mbrpe_smart_report',
+        'mbrpe_command', 'mbrpe_command_brand', 'mbrpe_command_mail', 'mbrpe_command_lock',
+        'mbrpe_ci_data', 'mbrpe_ci_lock', 'mbrpe_ci_prefs',
+        'mbrpe_db_inventory', 'mbrpe_db_snapshots', 'mbrpe_db_monitor', 'mbrpe_db_autoload_undo',
+        'mbrpe_db_quarantine', 'mbrpe_db_activity', 'mbrpe_db_lock', 'mbrpe_db_alert', 'mbrpe_db_owners',
+        'mbrpe_vitals_checks',
+        'mbrpe_al_index', 'mbrpe_al_restore',
+        'mbrpe_server_reports', 'mbrpe_server_audit', 'mbrpe_server_window', 'mbrpe_server_cron', 'mbrpe_server_job_lock',
+        'mbrpe_media_history', 'mbrpe_media_schema', 'mbrpe_media_enabled', 'mbrpe_media_pages', 'mbrpe_media_job',
+        'mbrpe_media_ignore', 'mbrpe_media_config', 'mbrpe_media_lock', 'mbrpe_media_holds',
+        'mbrpe_third_evidence',
+        'mbrpe_third_monitor',
+        'mbrpe_third_rules',
+        'mbrpe_third_lock',
+        'mbrpe_lab_index',
+        'mbrpe_lab_lock',
+        'mbrpe_audit_config',
+        'mbrpe_audit_state',
+        'mbrpe_audit_lock',
+        'mbrpe_audit_control',
 		'mbrpe_guardian_results',
 		'mbrpe_guardian_lock',
 		'mbrpe_version',
@@ -84,6 +104,7 @@ function mbrpe_uninstall_option_names() {
 		'mbrpe_carried_settings_errors',
 		'mbrpe_font_metrics',
 		// 2.3.0.
+		'mbrpe_preload_worker_lock',
 		'mbrpe_preload_state',
 		'mbrpe_preload_queue',
 		'mbrpe_preload_key',
@@ -103,10 +124,12 @@ function mbrpe_uninstall_option_names() {
  */
 function mbrpe_uninstall_cron_hooks() {
 	return array(
-		'mbrpe_database_cleanup',
+		'mbrpe_command_digest', 'mbrpe_ci_warm', 'mbrpe_db_daily', 'mbrpe_db_expire', 'mbrpe_database_cleanup',
 		'mbrpe_orphan_purge',
 		'mbrpe_rum_aggregate',
-		'mbrpe_guardian_scan',
+		'mbrpe_audit_batch',
+        'mbrpe_audit_scheduled',
+        'mbrpe_guardian_scan',
 		'mbrpe_guardian_weekly',
 		'mbrpe_third_party_refresh',
 		'mbrpe_preload_healthcheck',
@@ -206,6 +229,21 @@ function mbrpe_uninstall_rmdir( $dir ) {
  * @return void
  */
 function mbrpe_uninstall_site() {
+    global $wpdb;
+    $wpdb->query( "UPDATE {$wpdb->posts} SET post_status='inherit' WHERE post_type='attachment' AND post_status='mbrpe-hold'" );
+    $wpdb->delete( $wpdb->postmeta, array( 'meta_key'=>'_mbrpe_media_variant' ) );
+    $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'mbrpe_media_preview_' ) . '%' ) );
+    foreach ( array( 'mbrpe_media_tick','mbrpe_media_expire','mbrpe_media_upload','mbrpe_media_daily' ) as $hook ) { wp_unschedule_hook( $hook ); }
+    delete_metadata( 'user', 0, 'mbrpe_db_backup_until_' . get_current_blog_id(), '', true );
+    foreach ( array_keys( (array) get_option( 'mbrpe_db_quarantine', array() ) ) as $key ) {
+        if ( preg_match( '/^[a-f0-9]{32}$/D', $key ) ) { delete_option( 'mbrpe_db_vault_' . $key ); }
+    }
+    foreach ( array_keys( (array) get_option( 'mbrpe_al_index', array() ) ) as $path ) {
+        delete_option( 'mbrpe_al_page_' . md5( $path ) );
+    }
+    foreach ( array_keys( (array) get_option( 'mbrpe_lab_index', array() ) ) as $key ) {
+        if ( preg_match( '/^[a-f0-9]{32}$/D', $key ) ) { delete_option( 'mbrpe_lab_test_' . $key ); }
+    }
 	global $wpdb;
 
 	foreach ( mbrpe_uninstall_option_names() as $option ) {
@@ -220,7 +258,9 @@ function mbrpe_uninstall_site() {
 	// user input, so they are safe to interpolate — but they still cannot be
 	// passed through prepare(), which does not support identifiers.
 	$tables = array(
-		$wpdb->prefix . 'mbrpe_rum_raw',
+		$wpdb->prefix . 'mbrpe_media',
+        $wpdb->prefix . 'mbrpe_audit',
+        $wpdb->prefix . 'mbrpe_rum_raw',
 		$wpdb->prefix . 'mbrpe_rum_agg',
 		$wpdb->prefix . 'mbrpe_rum_limits',
 		$wpdb->prefix . 'mbr_orphan_log',
@@ -244,6 +284,16 @@ function mbrpe_uninstall_site() {
 
 	$uploads = wp_upload_dir();
 	if ( empty( $uploads['error'] ) && ! empty( $uploads['basedir'] ) ) {
+        $media = trailingslashit( $uploads['basedir'] ) . 'mbrpe-media';
+        if ( is_dir( $media ) && ! is_link( $media ) ) {
+            foreach ( (array) glob( $media . '/mi-*' ) as $path ) {
+                if ( is_file( $path ) && ! is_link( $path ) && preg_match( '/^mi-[a-f0-9]{32}\.(jpg|webp|avif)$/D', basename( $path ) ) ) {
+                    if ( 'Windows' === PHP_OS_FAMILY && ! is_writable( $path ) ) { @chmod( $path, 0644 ); }
+                    wp_delete_file( $path );
+                }
+            }
+            @rmdir( $media );
+        }
 		foreach ( mbrpe_uninstall_cache_dirs() as $dirname ) {
 			mbrpe_uninstall_rmdir( trailingslashit( $uploads['basedir'] ) . $dirname );
 		}

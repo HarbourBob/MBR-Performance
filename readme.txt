@@ -3,13 +3,57 @@ Tags: performance, optimization, speed, cache, page cache, object cache, memcach
 Requires at least: 5.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.9.1
+Stable tag: 4.1.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 Comprehensive WordPress performance plugin: full page caching with cache preloading and a Memcached object cache, plus granular controls for core features, JavaScript, CSS, fonts, lazy loading, preloading, database optimization, WebP image conversion, automatic image sizing, orphaned media cleanup, and WooCommerce optimisations.
 
 == Description ==
+
+The Cache Dashboard and Inspector can identify static cache hits with public debug headers off. A static file match requires identical HTML and a matching modification time for a fresh copy present before and after the check. See pages 103 and 104 of the bundled guide.
+
+Cache Dashboard and Site-wide Cache Inspector can now verify PHP cache responses while public debug headers are off. New script and stylesheet filenames prevent browsers from reusing the previous dashboard after this upgrade. See pages 103 and 104 of the bundled guide.
+
+Cache Dashboard now separates shared HTML files on disk from public check results. Check the homepage or scan published pages directly. The result cards and chart follow the same 7, 28 or 90 day selection. See page 103 of the bundled guide.
+
+Purge history now identifies direct plugin requests, indirect involvement and plugins affected by activation, deactivation or updates. Page Cache and the performance timeline show the same evidence. Repeated full purge alerts highlight a recurring plugin when available. See page 58 of the bundled guide.
+
+Reactivating MBR Performance with page caching enabled now clears leftover shared pages that may reference a previous plugin folder. The existing preloader runs if enabled. See page 3 of the bundled guide.
+
+The warmer checks for a fresh, readable MBR file and retries a hosting cache hit once on eligible SiteGround requests. Cache Bypass Detective identifies proxy hits. The optional HTML signature can now appear on the first successful public write as well as later hits. See page 105 of the bundled guide.
+
+Performance Command Centre combines a guided website scan, a prioritised action list, private comparisons and branded reports. See pages 107 to 110 of the bundled user guide. Open MBR Performance → Dashboard → Scan my website. The first scan samples up to three public pages. Choose pages to select up to 12. Existing settings and the compact toolbar carry over. Classic Dashboard remains available. Email delivery is off by default.
+
+Cache Intelligence adds six tools for checking which public pages benefit from caching and investigating why others miss. See pages 103 to 106 of the bundled guide. Open Caching → Cache Dashboard. Existing settings carry over. Priority warming, scheduled passes and collecting results from Guardian are optional. Send Debug Headers makes cache status public and is needed for confirmed hits and comparisons.
+
+Database Performance Manager adds six local tools for inspecting database growth, investigating plugin usage and recovering selected records. See pages 99 to 102 of the bundled guide. Open Database Performance → Database Dashboard and select Scan database. Back up before maintenance. Existing scheduled cleanups and direct Database settings actions bypass quarantine.
+
+Only eligible missing-parent metadata and expired transient pairs support quarantine. Restore batches before expiry or uninstall. Ownership and space figures are estimates. Daily monitoring and in-app alerts are optional.
+
+Core Web Vitals Intelligence connects visitor measurements with private browser tests, guided recommendations and rollback. See pages 95 to 98 of the bundled guide. Open Core Web Vitals → Vitals Dashboard. Existing settings and the compact toolbar are preserved. Visitor monitoring stays optional.
+
+Browser tests require the final same-origin public path and run normal page scripts. Field results depend on available readings. Verification changes apply site-wide and require confirmation.
+
+Advanced CSS & JavaScript Intelligence helps you identify expensive files and test page-specific changes. See pages 91 to 94 of the bundled guide. Open CSS & JavaScript → Asset Dashboard and select Scan page. Existing settings and the compact toolbar are preserved. Scans do not change delivery rules.
+
+Private browser tests use your signed-in view and run site scripts. Absence of markup is only a hint. Verify the layout and interactive features at both sizes before applying. Generated CSS requires permission to save unfiltered HTML.
+
+Server Performance Profiler helps identify slow PHP callbacks, database work, external API calls and scheduled tasks. See pages 87 to 90 of the bundled user guide. Open Server Performance → Server Dashboard, choose a published page and select Profile page. Profiling and task timing start off. Existing settings and the compact toolbar are preserved.
+
+The test makes one signed-in request. Timing covers selected callbacks and can include profiling overhead. The HTTP monitor covers WordPress HTTP API requests. Reports exclude SQL text, headers, response bodies and scheduled event arguments.
+
+The MBR Performance toolbar now groups five Overview shortcuts above the available cache actions. See page 86 of the bundled guide for both toolbar layouts. Open MBR Performance → Dashboard to find every tool in the sidebar. Your settings and reports carry over.
+
+Media Intelligence adds an image dashboard, library and public page checks, visual comparisons, responsive sizing, duplicate review and optional automatic optimisation. See pages 82 to 85 of the bundled user guide. Open Media → Media Dashboard and choose Scan Media Library. Existing settings carry over. Automatic optimisation starts off. Generated alternatives use additional disk space and retain the original uploads.
+
+Third-Party Performance Manager groups external resources, compares private tests, offers page-specific script delays and click-to-load embeds, and monitors changes with Guardian. See pages 78 to 81 of the bundled user guide. Open Third-Party Manager → Provider Scanner after upgrading. Existing settings carry over and new rules start off. Private blocking and live rules require WordPress 6.2 or later.
+
+Performance Lab measures a public page in your signed-in browser. Inspect a loading waterfall, largest contentful paint and layout shifts, compare private Smart Optimisation changes and save local baselines with CSV or PDF exports. See pages 74 to 77 of the bundled guide. Mobile tests change viewport dimensions. Results can differ from visitor data in RUM.
+
+Open Overview and choose Site-wide Audit to scan public pages. Scheduling and email are off by default. Bulk changes require private testing and confirmation. Site-wide Audit stores two completed reports locally. Download CSV or PDF and review asset and image findings. See pages 70 to 73 of the bundled user guide.
+
+Open Overview and choose Smart Optimisation to review your first private test. Existing settings and page rules are preserved. No preset is applied automatically. See pages 66 to 69 of the bundled guide.
 
 Open Asset Manager to inspect WordPress handles, unload selected scripts and styles or change JavaScript and CSS settings for one page. Try a private preview before saving. See pages 64 and 65 of the bundled guide.
 
@@ -333,7 +377,7 @@ Yes! From v1.5.0 onwards the plugin fully supports WordPress Multisite networks.
 
 = How do I access the settings? =
 
-Click 'MBR Performance' in the WordPress admin toolbar at the top of the screen. You can also access individual tabs from the dropdown menu.
+Click 'MBR Performance' in the WordPress admin toolbar at the top of the screen. The menu lists Dashboard, Site-wide Audit, Smart Optimisation, Performance Score and Conflict Manager, followed by available cache actions. Open Dashboard to browse the full sidebar.
 
 = What's the difference between Lazy Loading and Preloading? =
 
@@ -389,6 +433,136 @@ The Used CSS feature bundles two open-source libraries, loaded only while genera
 
 
 == Changelog ==
+
+= 4.1.3 =
+* The Cache Dashboard and Inspector can identify static cache hits with public debug headers off. A static file match requires identical HTML and a matching modification time for a fresh copy present before and after the check.
+* Unscored and Hit rate unavailable distinguish unconfirmed checks from measured misses.
+
+= 4.1.2 =
+* Cache Dashboard and Site-wide Cache Inspector can now verify PHP cache responses while public debug headers are off. New script and stylesheet filenames prevent browsers from reusing the previous dashboard after this upgrade.
+* Files on disk and known hosting cache hits remain separate from confirmed MBR hits. Browser comparisons still require Send Debug Headers.
+
+= 4.1.1 =
+* Cache Dashboard now separates shared HTML files on disk from public check results. Check the homepage or scan published pages directly. The result cards and chart follow the same 7, 28 or 90 day selection.
+* Empty history, unknown responses and zero confirmed hits have distinct explanations.
+
+= 4.1.0 =
+* Purge history now identifies direct plugin requests, indirect involvement and plugins affected by activation, deactivation or updates. Page Cache and the performance timeline show the same evidence. Repeated full purge alerts highlight a recurring plugin when available.
+* Plugin identifiers stay local. No stack traces or function arguments are saved. Older entries remain readable.
+
+= 4.0.3 =
+* In Page Cache, Recent skips and failures now shows pale mint URLs and off-white messages. Long URLs wrap, and the colours stay visible during live updates.
+* This display update leaves caching and preloading settings unchanged.
+
+= 4.0.2 =
+* Reactivating MBR Performance with page caching enabled now clears leftover shared pages that may reference a previous plugin folder. The existing preloader runs if enabled.
+* After a folder rename, check that MBR Performance is active under Plugins. If an external cache still serves old script URLs, clear the affected hosting or CDN pages.
+
+= 4.0.1 =
+* The warmer checks for a fresh, readable MBR file and retries a hosting cache hit once on eligible SiteGround requests. Cache Bypass Detective identifies proxy hits. The optional HTML signature can now appear on the first successful public write as well as later hits.
+* If a hosting cache keeps serving an old page, enable Hosting Proxy Compatibility in Page Cache, save, clear the hosting page cache once and select Preload Now. Revalidation can reduce hosting and CDN hits.
+
+= 4.0.0 =
+* Performance Command Centre brings the MBR score, trends, Core Web Vitals, eight health indicators, recent changes and open actions to the Dashboard.
+* Scan my website checks a sample of eligible public pages together with configuration, database and available visitor evidence. Follow progress, see an estimated finish and cancel between steps.
+* Action Centre groups findings by remedy and ranks them by evidence, likely benefit, risk, reach and effort. Investigate settings that are already enabled, dismiss findings or verify a change with a rescan.
+* Safe Optimisation Assistant compares one supported setting on desktop and mobile. It checks error counts, asks for approval and creates a restore point before a site-wide save.
+* Performance Reports provides branded PDF and CSV downloads. Optional daily or weekly emails summarise the most recent completed scan for the site administrator.
+* Personalise the dashboard with draggable widgets and keyboard controls. Choose Simple, Standard or Advanced navigation, pin favourites, revisit recent tools and manage notifications.
+
+= 3.9.0 =
+* Cache Dashboard shows a health score, hit, miss and bypass counts, storage, expiry, object cache and preloader status, plus 7, 28 and 90-day trends.
+* Site-wide Cache Inspector discovers public pages and posts. Check selected URLs, inspect response status and local copy age, and investigate individual results.
+* Cache Bypass Detective checks page exclusions, cookie and query rules, WordPress opt-outs, response headers, write permissions and possible conflicts.
+* Intelligent Cache Warming can prioritise Guardian pages, repeated misses and popular pages from real user monitoring. Schedule a pass, adapt the pace to response times and follow progress with an estimated finish.
+* Cache Comparisons runs one, three or five pairs of requests and compares median time to first byte and HTML download completion for confirmed cached and control responses.
+* Cache Doctor ranks findings, links to actions and lets you retest. Guardian can flag repeated misses, unexpected bypasses and slower responses.
+
+= 3.8.2 =
+* Fixed a false backup warning on Delete Excess Revisions Now and other manual maintenance actions when an older cached admin script omitted the confirmation.
+* Clarified messages for expired confirmations, unchecked switches and access restrictions.
+
+= 3.8.1 =
+* Fixed the backup verification switch resetting after a save. Manual maintenance buttons now send the confirmation and WordPress rejects expired or cleared saved confirmations.
+* In Database settings, Save Changes remembers your backup confirmation for 24 hours for your account on this site. Switch off and save to clear it sooner. Existing cleanup schedules are unchanged.
+
+= 3.8.0 =
+* Database Dashboard shows a health score out of 100, table and index sizes, autoloaded values, eligible cleanup estimates and 7, 28 and 90 day charts.
+* Plugin Database Profiler estimates storage by owner using table names, option and metadata samples, installed plugins and earlier scans.
+* Autoload Intelligence ranks the largest options. Disable automatic loading for an eligible option and restore the original flag without changing its value.
+* Orphaned Data Manager highlights possible leftovers, missing parents, expired transients, excess revisions, log growth and scheduled tasks with missing callbacks.
+* Cleanup & Recovery previews individual records or categories, exports a private JSON copy and supports 7, 14 or 30 day quarantine, conflict checks and activity history.
+* Database Doctor ranks recommended actions and compares consecutive scans. Optional daily snapshots and growth alerts integrate with Performance Guardian.
+
+= 3.7.0 =
+* Vitals Dashboard shows LCP, INP and CLS gauges, rating percentages, device comparisons and interactive 7, 28 and 90 day charts using available RUM data.
+* LCP Intelligence highlights the main element, breaks down server, discovery, download and render time, and checks lazy loading, priority and preload hints.
+* INP Intelligence records interactions in a private preview. Review input delay, processing, presentation and any overlapping scripts the browser can identify.
+* Layout Shift Inspector shows previous, shifted and current positions, possible causes and targeted checks.
+* Intelligent Fix Centre ranks poor page readings and links the supporting evidence, confidence, benefits and risks to the relevant tools.
+* Fix Verification saves baselines, compares proposed settings on desktop and mobile, creates a restore point before confirmed changes and tracks subsequent visitor readings.
+
+= 3.6.0 =
+* Scan a public page or a batch of up to 30. The Asset Dashboard tracks local CSS and JavaScript sizes, blocking resources, possible duplicates and potential savings.
+* Expand plugin, theme and host groups in Plugin Asset Profiler. See handles, source files, dependencies and affected pages. Use Find a Fix to prepare a private change.
+* Check missing form, slider, gallery, map, shop and Elementor widget markers in Unused Asset Detector. Review each hint before testing an unload.
+* Generate Critical CSS in your browser for desktop and mobile, inspect the candidate and preserve full stylesheet fallbacks.
+* Follow script dependencies in both directions. Check circular references and repeated library names, then review delay and defer suggestions.
+* Compare the current page and draft side by side in Optimisation Sandbox. Review load measurements, errors and interactive features. Apply to the exact path, discard the draft or restore the previous page rules.
+
+= 3.5.0 =
+* Profile a public page on demand. Compare PHP time, peak memory, query counts, time to first byte and Server Health Scores across the last 20 local reports.
+* Rank plugins by observed callback time, expand hook details and review the other profiled pages where a plugin appeared.
+* Inspect slow and repeated SQL groups. Run a separate read-only audit of table sizes, autoloaded options and post and term metadata.
+* Review external WordPress HTTP API calls by host, source, status, response time and repetition.
+* Inspect scheduled tasks, flag overdue or frequent events and observe timings for 30 minutes. Confirm manual runs or rescheduling for supported Guardian and cache expiry events.
+* Use Server Doctor to prioritise findings, review evidence and retest. Compare readings with Performance Lab, Guardian and Performance Intelligence.
+
+= 3.4.1 =
+* Keep five shortcuts in the toolbar, from Dashboard through Conflict Manager. All tools remain available in the searchable sidebar.
+* Group Purge Page Cache, Flush Object Cache and Flush OPcache below a divider. Available actions depend on the site and your permissions.
+* Show Purge This Page on public pages and use the correct path for subdirectory installations. Keep the last action reachable by scrolling or using the keyboard on short screens.
+
+= 3.4.0 =
+* Review the Image Health Score, storage, active file savings and recommended actions on the Media Dashboard.
+* Scan local attachments and public pages for large images, missing uploads, thumbnails, dimensions, WebP and AVIF coverage. Choose Find a Fix to review an issue.
+* Compare JPEG, WebP and AVIF previews with a slider and zoom in Visual Optimiser. Apply a smaller version or restore original delivery.
+* Use saved Performance Lab widths, pixel density and LCP observations in Responsive Images. Check RUM priorities and an optional Guardian image weight budget.
+* Compare exact and visually similar attachments in Duplicate Manager. Check usage, replace supported featured images and recover staged exact copies.
+* Use Automatic Optimisation for manual batches, new uploads or daily runs. Choose a profile, minimum saving and batch size, pause or resume, and review recent changes.
+
+= 3.3.0 =
+* Group external requests by provider, inspect resources and review affected pages from public scans and saved Performance Lab tests.
+* Compare current and privately modified pages in Impact Simulator, review remaining requests and download CSV or PDF.
+* Delay eligible WordPress scripts until interaction, window load or a timer. Choose page exceptions or disable on selected pages.
+* Use click-to-load Smart Embeds with custom labels, button colours, explanatory text and optional local thumbnails.
+* Review targeted recommendations from provider observations, ignore suggestions and reopen them later.
+* Monitor new domains, unexpected script loads, request changes and size growth with host budgets, Guardian checks and update context.
+* Require a matching private test and confirmation for new rules. Save eight restore points for script and embed controls.
+
+= 3.2.0 =
+* Run one, three or five browser measurements on a public page using a desktop or mobile viewport. Review medians, individual readings and long tasks.
+* Filter the loading waterfall, inspect request timings and sizes, and open the same page in Asset Manager.
+* Identify the largest contentful paint element, review image loading hints and highlight it in the live preview.
+* Inspect layout shifts, affected elements, possible causes and earlier positions.
+* Compare current settings with a private Smart Optimisation proposal. Apply requires confirmation and a restore point. Discard leaves settings unchanged.
+* Save up to 20 local reports, pin five named baselines, compare saved results and download CSV or PDF.
+
+= 3.1.1 =
+* Preserve version numbers in WordPress admin when Remove Query Strings is enabled. Fresh CSS and JavaScript URLs prevent older cached assets from breaking navigation, the page picker and audit layout. Show the running plugin version beside the heading.
+
+= 3.1.0 =
+* Discover public content and archives in background batches with progress, pause, resume and cancellation.
+* Search and sort the page league table, inspect score changes and open Find a Fix or Asset Manager for a specific page.
+* Review plugin and theme file sizes, page coverage and image findings, with potential savings where matching local alternatives are measurable.
+* Review shared recommendations through Smart Optimisation with private testing and a required History restore point.
+* Schedule daily, weekly or monthly audits, opt into summaries and regression alerts, and download CSV or PDF reports.
+
+= 3.0.0 =
+* Smart Optimisation analyses up to three public pages using Doctor, site checks and available RUM evidence. Choose from four presets and review each suggestion.
+* Test changes in a private ten-minute preview. Compare estimated requests, file sizes and response times before saving a restore point and applying the selection.
+* Review possible plugin overlaps in Conflict Manager and see the evidence behind the local MBR Performance Score.
+* Search settings and pin favourite tools in the grouped sidebar. The bundled guide covers the new workflow on pages 66 to 69.
 
 = 2.9.1 =
 * Asset Manager now lists the homepage and public WordPress Pages by title and path. Selecting a page fills the wider URL field automatically.
@@ -912,6 +1086,72 @@ This release prepares the plugin for the WordPress.org plugin directory and incl
 * Database optimization
 
 == Upgrade Notice ==
+
+= 4.1.3 =
+Choose Caching → Cache Dashboard → Check homepage after updating. A verified static hit shows Static file match. Earlier unconfirmed checks remain in history.
+
+= 4.1.2 =
+Open Caching → Cache Dashboard and choose Check homepage. Look for Verified by PHP. Earlier unconfirmed checks remain in the history.
+
+= 4.1.1 =
+Open Caching → Cache Dashboard and choose Check homepage. Existing cache files, settings and measurements carry over.
+
+= 4.1.0 =
+Open Caching → Page Cache → Purge history. Plugin details start with new events. Existing settings and the latest 50 recorded purges carry over.
+
+= 4.0.3 =
+This display update leaves caching and preloading settings unchanged.
+
+= 4.0.2 =
+After a folder rename, check that MBR Performance is active under Plugins. If an external cache still serves old script URLs, clear the affected hosting or CDN pages.
+
+= 4.0.1 =
+If a hosting cache keeps serving an old page, enable Hosting Proxy Compatibility in Page Cache, save, clear the hosting page cache once and select Preload Now. Revalidation can reduce hosting and CDN hits.
+
+= 4.0.0 =
+Open MBR Performance → Dashboard → Scan my website. The first scan samples up to three public pages. Choose pages to select up to 12. Existing settings and the compact toolbar carry over. Classic Dashboard remains available. Email delivery is off by default.
+
+= 3.9.0 =
+Open Caching → Cache Dashboard. Existing settings carry over. Priority warming, scheduled passes and collecting results from Guardian are optional. Send Debug Headers makes cache status public and is needed for confirmed hits and comparisons.
+
+= 3.8.2 =
+Open Database Performance → Database settings. Your existing 24-hour backup confirmation remains valid until it expires. Switch off and save to clear it across tabs.
+
+= 3.8.1 =
+In Database settings, Save Changes remembers your backup confirmation for 24 hours for your account on this site. Switch off and save to clear it sooner. Existing cleanup schedules are unchanged.
+
+= 3.8.0 =
+Open Database Performance → Database Dashboard and select Scan database. Back up before maintenance. Existing scheduled cleanups and direct Database settings actions bypass quarantine.
+
+= 3.7.0 =
+Open Core Web Vitals → Vitals Dashboard. Existing settings and the compact toolbar are preserved. Visitor monitoring stays optional.
+
+= 3.6.0 =
+Open CSS & JavaScript → Asset Dashboard and select Scan page. Existing settings and the compact toolbar are preserved. Scans do not change delivery rules.
+
+= 3.5.0 =
+Open Server Performance → Server Dashboard, choose a published page and select Profile page. Profiling and task timing start off. Existing settings and the compact toolbar are preserved.
+
+= 3.4.1 =
+Open MBR Performance → Dashboard to find every tool in the sidebar. Your settings and reports carry over.
+
+= 3.4.0 =
+Open Media → Media Dashboard and choose Scan Media Library. Existing settings carry over. Automatic optimisation starts off. Generated alternatives use additional disk space and retain the original uploads.
+
+= 3.3.0 =
+Open Third-Party Manager → Provider Scanner after upgrading. Existing settings carry over and new rules start off. Private blocking and live rules require WordPress 6.2 or later.
+
+= 3.2.0 =
+After upgrading, check for v3.2.0 beside MBR Performance and choose Performance Lab → Run a Test. Existing settings, rules and reports carry over.
+
+= 3.1.1 =
+After upgrading, check for v3.1.1 beside MBR Performance and Site-wide Audit under Overview. Existing settings and reports carry over.
+
+= 3.1.0 =
+Open Overview and choose Site-wide Audit to scan public pages. Scheduling and email are off by default. Bulk changes require private testing and confirmation.
+
+= 3.0.0 =
+Open Overview and choose Smart Optimisation to review your first private test. Existing settings and page rules are preserved. No preset is applied automatically.
 
 = 2.9.1 =
 In Asset Manager, choose a published page from the dropdown or enter a custom address in the full-width URL field, then select Scan page.
